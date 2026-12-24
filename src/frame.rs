@@ -1,5 +1,6 @@
 //! Win32 frame and chrome. Drawing and synchronous hit testing only use a
 //! presentation snapshot. Commands that touch documents are dispatched later.
+mod resize;
 mod sidebar;
 mod tabs;
 use crate::{
@@ -132,6 +133,8 @@ pub struct Frame {
     hover: Cell<Option<Cmd>>,
     pressed: Cell<Option<Cmd>>,
     live_resize: Cell<bool>,
+    resize_cover: HWND,
+    hidden_caret: Cell<HWND>,
     drag: Cell<Option<tabs::Drag>>,
     tab_target: Cell<Option<TabTarget>>,
     pub focus: Cell<Option<Cmd>>,
@@ -188,7 +191,7 @@ impl Frame {
                     0,
                     w!("EDIT"),
                     null(),
-                    WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+                    WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP | ES_AUTOHSCROLL as u32,
                     0,
                     0,
                     80,
@@ -288,6 +291,8 @@ impl Frame {
                 hover: Cell::new(None),
                 pressed: Cell::new(None),
                 live_resize: Cell::new(false),
+                resize_cover: resize::create_cover(hwnd),
+                hidden_caret: Cell::new(null_mut()),
                 drag: Cell::new(None),
                 tab_target: Cell::new(None),
                 focus: Cell::new(None),
@@ -528,7 +533,8 @@ impl Frame {
             let s = self.scale.get();
             let layout = Layout::build(rc.right, rc.bottom, s, &self.screen.borrow());
             let resizing = mode == Arrange::Resize;
-            let mut moves = Vec::with_capacity(9);
+            let live = self.live_resize.get() && !self.resize_cover.is_null() && self.visible();
+            let mut moves = Vec::with_capacity(10);
             let mut place = |h: HWND, r: Rect, old: Rect, rich: bool| {
                 if h.is_null() || (resizing && r == old) {
                     return;
@@ -539,7 +545,20 @@ impl Frame {
                     h
                 };
                 if r.w <= 0 || r.h <= 0 {
-                    ShowWindow(host, SW_HIDE);
+                    if live {
+                        moves.push((
+                            host,
+                            r,
+                            SWP_HIDEWINDOW
+                                | SWP_NOMOVE
+                                | SWP_NOSIZE
+                                | SWP_NOZORDER
+                                | SWP_NOACTIVATE
+                                | SWP_NOREDRAW,
+                        ));
+                    } else {
+                        ShowWindow(host, SW_HIDE);
+                    }
                     return;
                 }
                 // Rich Edit scales the formatting rectangle with EM_SETZOOM.
@@ -562,7 +581,9 @@ impl Frame {
                     r
                 };
                 let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-                if resizing {
+                if live {
+                    flags |= SWP_NOREDRAW;
+                } else if resizing {
                     // Keep the last complete frame on screen. Copying old
                     // pixels or erasing children during positioning exposes
                     // partially resized controls before the next WM_PAINT.
@@ -636,6 +657,13 @@ impl Frame {
                 field(previous.replace_box, 11),
                 false,
             );
+            if live {
+                moves.push((
+                    self.resize_cover,
+                    layout.area,
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOREDRAW,
+                ));
+            }
             place_children(&moves);
             // Once initialized, Rich Edit tracks the client rectangle itself
             // on WM_SIZE, including at non-default zoom levels.
@@ -657,76 +685,39 @@ impl Frame {
                 Edit(editor).hide_horizontal_bar();
             }
             if let Some(sbar) = &self.sidebar {
-                if previous.panes.book_list.w != layout.panes.book_list.w {
+                if !live && previous.panes.book_list.w != layout.panes.book_list.w {
                     InvalidateRect(sbar.books, null(), 0);
                 }
-                if previous.panes.note_list.w != layout.panes.note_list.w {
+                if !live && previous.panes.note_list.w != layout.panes.note_list.w {
                     InvalidateRect(sbar.notes, null(), 0);
                 }
                 if layout.panes.books.w == 0 && sbar.contains(GetFocus()) {
                     self.focus_body();
                 }
-                sbar.position_rename(&layout, &self.screen.borrow());
+                let above = if live { self.resize_cover } else { HWND_TOP };
+                sbar.position_rename(&layout, &self.screen.borrow(), above);
             }
             if card.w > 0
                 && (!resizing || card.w != previous.overlay.w || card.h != previous.overlay.h)
             {
                 let region = CreateRoundRectRgn(0, 0, card.w + 1, card.h + 1, s.px(20), s.px(20));
-                if !region.is_null() && SetWindowRgn(self.overlay, region, 1) == 0 {
+                if !region.is_null() && SetWindowRgn(self.overlay, region, i32::from(!live)) == 0 {
                     DeleteObject(region);
                 }
             }
-            let live = resizing && self.live_resize.get();
+
             if !live && (!resizing || previous.buttons != layout.buttons) {
                 self.refresh_tools(&layout);
-            }
-            if live && self.pressed.get().is_some_and(Cmd::divider) && previous.area == layout.area
-            {
-                self.invalidate_dividers(&previous, &layout);
-            } else {
-                self.invalidate();
             }
             drop(previous);
             self.layout.replace(layout);
             if live {
-                // Present before processing more mouse input. Windows can
-                // coalesce moves while we paint instead of starving WM_PAINT.
-                RedrawWindow(
-                    self.hwnd,
-                    null(),
-                    null_mut(),
-                    RDW_UPDATENOW | RDW_ALLCHILDREN,
-                );
-            }
-        }
-    }
-
-    unsafe fn invalidate_dividers(&self, old: &Layout, new: &Layout) {
-        // Windows already invalidates the areas uncovered by child windows.
-        // The frame owns the divider lines and the moving sidebar headers.
-        for cmd in [Cmd::BooksDivider, Cmd::NotesDivider, Cmd::Divider] {
-            let before = old.button(cmd);
-            let after = new.button(cmd);
-            if before != after {
-                for r in [before, after].into_iter().flatten() {
-                    InvalidateRect(self.hwnd, &r.raw(), 0);
+                if !self.present_resize() {
+                    self.restore_children();
                 }
+            } else {
+                self.invalidate();
             }
-        }
-        if old.body != new.body {
-            let top = new.title.bottom();
-            let empty = self
-                .screen
-                .borrow()
-                .pro
-                .as_ref()
-                .is_some_and(|v| v.notes.is_empty() || v.note.is_none());
-            let bottom = if empty { new.status.y } else { new.body.y };
-            InvalidateRect(
-                self.hwnd,
-                &Rect::new(0, top, new.area.w, bottom - top).raw(),
-                0,
-            );
         }
     }
 
@@ -734,15 +725,24 @@ impl Frame {
         if self.live_resize.replace(active) == active {
             return;
         }
-        // Composite the native children into one frame while tracking the
-        // pointer. Restore normal independent painting for typing and scrolling.
+        // Keep native painting buffered during the handoff to and from
+        // the resize cover. The regular caret belongs to the native editor.
         let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
         if active {
+            let focus = GetFocus();
+            if IsChild(self.hwnd, focus) != 0 && HideCaret(focus) != 0 {
+                self.hidden_caret.set(focus);
+            }
             KillTimer(self.hwnd, RESIZE_TIMER);
             SendMessageW(self.tips, TTM_ACTIVATE, 0, 0);
             SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style | WS_EX_COMPOSITED) as i32);
         } else {
+            self.hide_resize_cover();
             SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style & !WS_EX_COMPOSITED) as i32);
+            let caret = self.hidden_caret.replace(null_mut());
+            if !caret.is_null() && GetFocus() == caret {
+                ShowCaret(caret);
+            }
             self.refresh_tools(&self.layout.borrow());
             SendMessageW(self.tips, TTM_ACTIVATE, 1, 0);
             queue(self.hwnd, Event::Resized);
@@ -951,7 +951,6 @@ impl Frame {
             fonts: &fonts,
             hover: self.hover.get(),
             pressed: self.pressed.get(),
-            live_resize: self.live_resize.get(),
             dragging: self.dragging_tab(),
             dragging_note: self.dragging_note(),
             tab_target: self.tab_target.get(),
@@ -1143,12 +1142,21 @@ unsafe extern "system" fn field_proc(
     if !frame.screen.borrow().dark {
         return result;
     }
-    let palette = Palette::new(true);
     let focus = GetFocus() == hwnd;
     if focus {
         HideCaret(hwnd);
     }
     let dc = GetDC(hwnd);
+    draw_field_cue(&frame, hwnd, dc);
+    ReleaseDC(hwnd, dc);
+    if focus {
+        ShowCaret(hwnd);
+    }
+    result
+}
+
+unsafe fn draw_field_cue(frame: &Frame, hwnd: HWND, dc: HDC) {
+    let palette = Palette::new(true);
     let saved = SaveDC(dc);
     let mut r = RECT::default();
     GetClientRect(hwnd, &mut r);
@@ -1187,11 +1195,6 @@ unsafe extern "system" fn field_proc(
         DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
     );
     RestoreDC(dc, saved);
-    ReleaseDC(hwnd, dc);
-    if focus {
-        ShowCaret(hwnd);
-    }
-    result
 }
 
 unsafe fn hit_test(frame: &Frame, lp: isize) -> isize {
@@ -1615,6 +1618,33 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
 mod tests {
     use super::*;
 
+    // Exercise actual buffered painting without covering the user's desktop.
+    unsafe fn show_offscreen(frame: &Frame) {
+        let s = frame.scale.get();
+        SetWindowPos(
+            frame.hwnd,
+            HWND_BOTTOM,
+            GetSystemMetrics(SM_XVIRTUALSCREEN) - s.px(1500),
+            0,
+            s.px(1280),
+            s.px(720),
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+
+    unsafe fn assert_resize_frame(frame: &Frame) {
+        let cover = frame.resize_cover;
+        assert_ne!(IsWindowVisible(cover), 0);
+        assert_eq!(GetWindow(frame.hwnd, GW_CHILD), cover);
+        let mut bounds = RECT::default();
+        GetClientRect(cover, &mut bounds);
+        let area = frame.layout.borrow().area;
+        assert_eq!((bounds.right, bounds.bottom), (area.w, area.h));
+        for h in [frame.hwnd, cover, frame.editor.get(), frame.preview.get()] {
+            assert_eq!(GetUpdateRect(h, null_mut(), 0), 0);
+        }
+    }
+
     #[test]
     fn window_edge_resize_composites_children_until_exit_but_moves_do_not() {
         let _guard = edit::test_ui();
@@ -1623,6 +1653,9 @@ mod tests {
         let frame = &window.frame;
         let hwnd = frame.hwnd;
         unsafe {
+            show_offscreen(frame);
+            let sidebar = frame.sidebar.as_ref().unwrap();
+            sidebar.begin_rename(frame, 0, "이름 수정 중");
             let style = || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             let initial = style();
             SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0);
@@ -1647,11 +1680,17 @@ mod tests {
                     SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
                 );
                 assert!(frame.live_resize.get());
+                assert_resize_frame(frame);
+                assert_eq!(
+                    GetWindow(frame.resize_cover, GW_HWNDNEXT),
+                    sidebar.book_name
+                );
                 assert_eq!(style(), initial | WS_EX_COMPOSITED);
                 assert_eq!(frame.layout.borrow().area.w, bounds.right - bounds.left);
             }
             SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
             assert!(!frame.live_resize.get());
+            assert_eq!(IsWindowVisible(frame.resize_cover), 0);
             assert_eq!(style(), initial);
         }
     }
@@ -1664,17 +1703,9 @@ mod tests {
         window.quick_zoom(150);
         let frame = &window.frame;
         let hwnd = frame.hwnd;
-        let s = frame.scale.get();
         unsafe {
-            SetWindowPos(
-                hwnd,
-                null_mut(),
-                0,
-                0,
-                s.px(1280),
-                s.px(720),
-                SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
-            );
+            show_offscreen(frame);
+            let s = frame.scale.get();
             let style = || GetWindowLongW(hwnd, GWL_EXSTYLE);
             let initial = style();
             for cmd in [Cmd::BooksDivider, Cmd::NotesDivider, Cmd::Divider] {
@@ -1685,6 +1716,7 @@ mod tests {
                 assert_eq!(GetCapture(), hwnd);
                 assert_ne!(style() as u32 & WS_EX_COMPOSITED, 0);
                 SendMessageW(hwnd, WM_MOUSEMOVE, 1, end);
+                assert_resize_frame(frame);
                 assert!(frame.layout.borrow().button(cmd).unwrap().x > grip.x);
                 for child in [frame.editor.get(), frame.preview.get()] {
                     let mut client = RECT::default();
@@ -1699,6 +1731,7 @@ mod tests {
                     SendMessageW(hwnd, WM_LBUTTONUP, 0, end);
                 }
                 assert_eq!(style(), initial);
+                assert_eq!(IsWindowVisible(frame.resize_cover), 0);
                 assert!(frame.pressed.get().is_none());
             }
         }

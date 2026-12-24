@@ -153,7 +153,6 @@ pub struct PaintState<'a> {
     pub fonts: &'a Fonts,
     pub hover: Option<Cmd>,
     pub pressed: Option<Cmd>,
-    pub live_resize: bool,
     pub dragging: bool,
     pub dragging_note: Option<usize>,
     pub tab_target: Option<TabTarget>,
@@ -179,16 +178,8 @@ pub fn paint(hwnd: HWND, ui: &PaintState<'_>, overlay: bool, border: i32) {
         let r = ps.rcPaint;
         let (width, height) = (r.right - r.left, r.bottom - r.top);
         if width > 0 && height > 0 && !dest.is_null() {
-            // During live resize, WS_EX_COMPOSITED already buffers the
-            // frame and its children. Avoid a second window-sized bitmap.
-            let (mem, bitmap) = if ui.live_resize {
-                (null_mut(), null_mut())
-            } else {
-                (
-                    CreateCompatibleDC(dest),
-                    CreateCompatibleBitmap(dest, width, height),
-                )
-            };
+            let mem = CreateCompatibleDC(dest);
+            let bitmap = CreateCompatibleBitmap(dest, width, height);
             let buffered = !mem.is_null() && !bitmap.is_null();
             let dc = if buffered { mem } else { dest };
             let old = if buffered {
@@ -208,19 +199,7 @@ pub fn paint(hwnd: HWND, ui: &PaintState<'_>, overlay: bool, border: i32) {
                 -origin.y - if buffered { r.top } else { 0 },
                 null_mut(),
             );
-            SetBkMode(dc, TRANSPARENT as i32);
-            SelectObject(dc, GetStockObject(NULL_PEN));
-            SelectObject(dc, GetStockObject(DC_BRUSH));
-            let canvas = Canvas {
-                dc,
-                colors: Palette::new(ui.display.dark),
-                ui,
-            };
-            if overlay {
-                canvas.search_overlay();
-            } else {
-                canvas.scene(r.top, r.bottom, border);
-            }
+            scene(dc, ui, overlay, border, r.top, r.bottom);
             RestoreDC(dc, saved);
             if buffered {
                 BitBlt(dest, r.left, r.top, width, height, mem, 0, 0, SRCCOPY);
@@ -234,6 +213,29 @@ pub fn paint(hwnd: HWND, ui: &PaintState<'_>, overlay: bool, border: i32) {
             }
         }
         EndPaint(hwnd, &ps);
+    }
+}
+
+pub unsafe fn scene(
+    dc: HDC,
+    ui: &PaintState<'_>,
+    overlay: bool,
+    border: i32,
+    top: i32,
+    bottom: i32,
+) {
+    SetBkMode(dc, TRANSPARENT as i32);
+    SelectObject(dc, GetStockObject(NULL_PEN));
+    SelectObject(dc, GetStockObject(DC_BRUSH));
+    let canvas = Canvas {
+        dc,
+        colors: Palette::new(ui.display.dark),
+        ui,
+    };
+    if overlay {
+        canvas.search_overlay();
+    } else {
+        canvas.scene(top, bottom, border);
     }
 }
 

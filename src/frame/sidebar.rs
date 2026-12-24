@@ -120,7 +120,7 @@ impl Sidebar {
         self.renaming.set(Some(index));
         unsafe {
             SetWindowTextW(self.book_name, wide(name).as_ptr());
-            self.position_rename(&frame.layout.borrow(), &frame.screen.borrow());
+            self.position_rename(&frame.layout.borrow(), &frame.screen.borrow(), HWND_TOP);
             SetFocus(self.book_name);
             SendMessageW(self.book_name, EM_SETSEL, 0, -1);
         }
@@ -130,7 +130,7 @@ impl Sidebar {
         self.renaming.get() == Some(index)
     }
 
-    pub(super) unsafe fn position_rename(&self, layout: &Layout, display: &Display) {
+    pub(super) unsafe fn position_rename(&self, layout: &Layout, display: &Display, above: HWND) {
         let Some(index) = self.renaming.get() else {
             return;
         };
@@ -174,14 +174,19 @@ impl Sidebar {
             return;
         };
         let h = p(21);
+        // Keep the rename field above its list but below the resize cover.
+        let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        if above != HWND_TOP {
+            flags |= SWP_NOREDRAW;
+        }
         SetWindowPos(
             self.book_name,
-            HWND_TOP,
+            above,
             area.x,
             area.mid_y() - h / 2,
             area.w,
             h,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            flags,
         );
     }
 

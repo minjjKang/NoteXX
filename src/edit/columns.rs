@@ -443,7 +443,7 @@ impl Columns {
         EndPaint(ed.0, &ps);
     }
 
-    unsafe fn paint_rows(&mut self, ed: Edit, dc: HDC, dark: bool, font: Font) {
+    pub(crate) unsafe fn paint_rows(&mut self, ed: Edit, dc: HDC, dark: bool, font: Font) {
         let Some(doc) = ed.text_document() else {
             return;
         };
