@@ -188,7 +188,7 @@ impl Popup {
             "붙여넣기(&P)\tCtrl+V",
             Cmd::Paste,
             false,
-            !read_only && can_paste(),
+            !read_only && (can_paste() || crate::images::available()),
         );
         self.option("삭제(&D)\tDel", Cmd::Delete, false, !read_only && selected);
         self.item("모두 선택(&A)\tCtrl+A", Cmd::SelectAll);
@@ -315,6 +315,7 @@ pub fn menu(
     readonly: bool,
 ) -> Option<Cmd> {
     let mut m = Popup::new();
+    m.bar = Some(kind);
     match kind {
         Menu::File => {
             m.item("새 탭(&T)\tCtrl+T", Cmd::New);
@@ -343,17 +344,22 @@ pub fn menu(
         }
         Menu::View => {
             m.check(
-                "편집(&E)\tCtrl+1",
+                "편집(&E)\tCtrl+Shift+E",
                 Cmd::View(View::Write),
                 d.view == View::Write,
             );
             m.check(
-                "Markdown 분할 보기(&S)\tCtrl+2",
+                "Markdown 편집 미리 보기(&L)\tCtrl+Shift+L",
+                Cmd::View(View::Styled),
+                d.view == View::Styled,
+            );
+            m.check(
+                "Markdown 분할 보기(&S)\tCtrl+Shift+P",
                 Cmd::View(View::Split),
                 d.view == View::Split,
             );
             m.check(
-                "Markdown 미리 보기(&P)\tCtrl+3",
+                "Markdown 미리 보기(&P)\tCtrl+P",
                 Cmd::View(View::Preview),
                 d.view == View::Preview,
             );

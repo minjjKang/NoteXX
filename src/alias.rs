@@ -241,14 +241,15 @@ impl Backup {
     }
 }
 
-fn state(path: &str) -> io::Result<bool> {
+fn state(path: &str, exe: &Path) -> io::Result<bool> {
     let Some(key) = Key::open(path, false)? else {
         return Ok(false);
     };
     let Some(info) = key.read(BACKUP)? else {
         return Ok(false);
     };
-    Ok(key.read("")?.as_ref() == Some(&Backup::unpack(info)?.owner))
+    let owner = Backup::unpack(info)?.owner;
+    Ok(owner == Value::path(exe) && key.read("")?.as_ref() == Some(&owner))
 }
 
 fn legacy(key: &Key, current: &Option<Value>) -> io::Result<Option<Backup>> {
@@ -279,9 +280,25 @@ fn enable(path: &str, exe: &Path) -> io::Result<()> {
     let outcome = (|| {
         let current = key.read("")?;
         if let Some(old) = key.read(BACKUP)? {
-            let backup = Backup::unpack(old)?;
+            let mut backup = Backup::unpack(old.clone())?;
             if current.as_ref() == Some(&backup.owner) {
-                return Ok(());
+                let owner = Value::path(exe);
+                if backup.owner == owner {
+                    return Ok(());
+                }
+                // Rebind only after opt-in, retaining the original restore target.
+                backup.owner = owner;
+                key.write(BACKUP, &backup.pack())?;
+                let result = key.read("").and_then(|now| {
+                    if now != current {
+                        return Err(io::Error::other("연결이 변경되었습니다."));
+                    }
+                    key.write("", &backup.owner)
+                });
+                if result.is_err() {
+                    key.write(BACKUP, &old)?;
+                }
+                return result;
             }
             if backup.previous != current {
                 return Err(io::Error::other("다른 앱이 연결을 변경했습니다. 기존 백업을 보호하기 위해 연결을 바꾸지 않았습니다."));
@@ -354,8 +371,41 @@ fn disable(path: &str) -> io::Result<()> {
     Ok(())
 }
 
+pub fn package_family() -> Option<String> {
+    use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
+    let mut buf = [0u16; 128];
+    let mut n = buf.len() as u32;
+    if unsafe { GetCurrentPackageFamilyName(&mut n, buf.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..n as usize - 1]))
+}
+
+pub fn open_settings() -> io::Result<()> {
+    use windows_sys::{
+        core::w,
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            w!("open"),
+            w!("ms-settings:appsfeatures-appexecutionalias"),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        return Err(io::Error::other(
+            "Windows 설정 → 앱 → 고급 앱 설정 → 앱 실행 별칭을 열어 주세요.",
+        ));
+    }
+    Ok(())
+}
+
 pub fn active() -> io::Result<bool> {
-    state(NOTEPAD)
+    state(NOTEPAD, &std::env::current_exe()?)
 }
 pub fn configure(on: bool) -> io::Result<()> {
     if on {
@@ -375,7 +425,7 @@ mod tests {
         assert!(Key::open(&path, false).unwrap().is_none());
         enable(&path, exe).unwrap();
         enable(&path, exe).unwrap();
-        assert!(state(&path).unwrap());
+        assert!(state(&path, exe).unwrap());
         disable(&path).unwrap();
         assert!(Key::open(&path, false).unwrap().is_none());
 
@@ -387,7 +437,7 @@ mod tests {
         enable(&path, exe).unwrap();
         let other = Value::path(Path::new(r"C:\other.exe"));
         existing.write("", &other).unwrap();
-        assert!(!state(&path).unwrap());
+        assert!(!state(&path, exe).unwrap());
         assert!(disable(&path).is_err());
         assert_eq!(existing.read("").unwrap(), Some(other));
         existing.write("", &Value::path(exe)).unwrap();
@@ -420,13 +470,17 @@ mod tests {
         assert_eq!(key.read("").unwrap(), Some(third_party));
         assert_eq!(key.read(LEGACY_BACKUP).unwrap(), Some(old.pack()));
         key.write("", &old.owner).unwrap();
-        assert!(!state(&path).unwrap());
+        assert!(!state(&path, new).unwrap());
         assert!(legacy(&key, &key.read("").unwrap()).unwrap().is_some());
         assert!(key.read(BACKUP).unwrap().is_none());
         enable(&path, new).unwrap();
         assert_eq!(key.read("").unwrap(), Some(Value::path(new)));
         assert!(key.read(LEGACY_BACKUP).unwrap().is_none());
-        assert!(state(&path).unwrap());
+        assert!(state(&path, new).unwrap());
+        let moved = Path::new(r"C:\앱\새 폴더\NoteXX.exe");
+        assert!(!state(&path, moved).unwrap());
+        enable(&path, moved).unwrap();
+        assert!(state(&path, moved).unwrap());
         disable(&path).unwrap();
         assert_eq!(key.read("").unwrap(), Some(original.clone()));
         assert_eq!(key.read("Path").unwrap(), Some(original));

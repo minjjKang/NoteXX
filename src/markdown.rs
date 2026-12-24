@@ -196,8 +196,11 @@ impl Writer {
 }
 
 pub struct Rendered {
+    pub has_table: bool,
+    pub has_image: bool,
     pub rtf: String,
     pub starts: Vec<i32>,
+    pub tasks: Vec<(usize, i32, bool)>,
 }
 
 pub fn render(markdown: &str, dark: bool, width_twips: i32) -> Rendered {
@@ -237,6 +240,10 @@ pub fn render(markdown: &str, dark: bool, width_twips: i32) -> Rendered {
     let mut events = Parser::new_ext(&input, options)
         .into_offset_iter()
         .peekable();
+    let mut tasks = Vec::new();
+    let (mut byte_task, mut cp_task) = (0, 0);
+    let mut has_image = false;
+    let mut budget = 16 * 1024 * 1024;
     while let Some((event, range)) = events.next() {
         w.offset = range.start;
         match event {
@@ -289,6 +296,20 @@ pub fn render(markdown: &str, dark: bool, width_twips: i32) -> Rendered {
                     }
                     w.cell += 1;
                 }
+                Tag::Image { ref dest_url, .. } if dest_url.starts_with("notexx-image:") => {
+                    w.marker();
+                    if let Some(pic) = crate::images::picture(dest_url, width_twips, &mut budget) {
+                        has_image = true;
+                        w.out.push_str(&pic);
+                        for (part, _) in events.by_ref() {
+                            if matches!(part, Event::End(TagEnd::Image)) {
+                                break;
+                            }
+                        }
+                    } else {
+                        w.out.push_str(r"{\cf3\i [");
+                    }
+                }
                 Tag::Strong
                 | Tag::Emphasis
                 | Tag::Strikethrough
@@ -340,6 +361,9 @@ pub fn render(markdown: &str, dark: bool, width_twips: i32) -> Rendered {
             Event::SoftBreak => w.text(" "),
             Event::HardBreak => w.out.push_str(r"\line "),
             Event::TaskListMarker(done) => {
+                cp_task += input[byte_task..range.start].encode_utf16().count() as i32;
+                byte_task = range.start;
+                tasks.push((w.starts.len().saturating_sub(1), cp_task + 1, done));
                 w.bullet = Some(if done { "☑" } else { "☐" }.into());
                 w.marker();
             }
@@ -360,7 +384,13 @@ pub fn render(markdown: &str, dark: bool, width_twips: i32) -> Rendered {
             cp
         })
         .collect();
-    Rendered { rtf: w.out, starts }
+    Rendered {
+        rtf: w.out,
+        tasks,
+        starts,
+        has_image,
+        has_table: w.table_columns != 0,
+    }
 }
 
 #[derive(Default)]

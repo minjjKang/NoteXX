@@ -17,7 +17,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::HWND,
-    System::Com::*,
+    System::Ole::{OleInitialize, OleUninitialize},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
@@ -26,11 +26,11 @@ pub fn run() -> io::Result<()> {
     let Some(resident) = Resident::acquire(&launch)? else {
         return Ok(());
     };
-    let com = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
+    let com = unsafe { OleInitialize(null()) };
     let result = App::start(resident, launch);
     if com >= 0 {
         unsafe {
-            CoUninitialize();
+            OleUninitialize();
         }
     }
     result
@@ -224,9 +224,14 @@ impl App {
         };
         let window = &self.windows[i];
         match event {
+            Event::SaveZoom => self.persist()?,
             Event::Activated => self.last = hwnd,
             Event::Content(child) => {
                 window.content_changed(child);
+                self.update_dirty();
+            }
+            Event::PreviewClick(pt) => {
+                window.toggle_task(pt)?;
                 self.update_dirty();
             }
             Event::Cursor => window.status(),
@@ -240,10 +245,31 @@ impl App {
                 self.open_files(i, paths, false)?;
                 self.update_dirty();
             }
+            Event::Command(cmd @ (Cmd::Zoom(_) | Cmd::ZoomTo(_))) => {
+                let next = match cmd {
+                    Cmd::Zoom(delta) => self.prefs.zoom + delta,
+                    Cmd::ZoomTo(n) => n,
+                    _ => unreachable!(),
+                }
+                .clamp(50, 300);
+                if next != self.prefs.zoom {
+                    self.prefs.zoom = next;
+                    self.windows[i].quick_zoom(next);
+                    for (j, w) in self.windows.iter().enumerate() {
+                        if i != j {
+                            w.quick_zoom(next);
+                        }
+                    }
+                    unsafe {
+                        SetTimer(hwnd, 904, 450, None);
+                    }
+                }
+            }
             Event::Command(cmd) => {
                 self.command(i, cmd)?;
                 self.update_dirty();
             }
+            Event::TabMenu(tab, _) if tab >= window.count() => (),
             Event::TabMenu(tab, pt) => {
                 self.windows[i].select(tab)?;
                 if let Some(cmd) = dialog::tab(
@@ -333,15 +359,16 @@ impl App {
                 let (target, read_only) = window.target();
                 let display = window.frame.screen.borrow().clone();
                 let p = window.frame.menu_point(cmd);
-                if let Some(next) = dialog::menu(hwnd, p, kind, &display, target, read_only) {
+                frame.update_hover(Some(cmd));
+                let choice = dialog::menu(hwnd, p, kind, &display, target, read_only);
+                frame.update_hover(None);
+                if let Some(next) = choice {
                     event::invoke(hwnd, next);
                 }
             }
             Cmd::Theme(_)
             | Cmd::Wrap
             | Cmd::Background
-            | Cmd::Zoom(_)
-            | Cmd::ZoomTo(_)
             | Cmd::FontFamily
             | Cmd::FontStyle
             | Cmd::FontSize
@@ -359,6 +386,7 @@ impl App {
                 }
             }
             Cmd::Automatic => self.change_settings(i, cmd)?,
+            Cmd::Alias if alias::package_family().is_some() => alias::open_settings()?,
             Cmd::Alias => {
                 let enable = !alias::active()?;
                 let prompt = if enable && alias::legacy_active()? {
@@ -424,17 +452,15 @@ impl App {
         {
             return Ok(());
         }
-        let installed = std::env::var_os("LOCALAPPDATA")
-            .map(|d| PathBuf::from(d).join(r"Programs\NoteXX\NoteXX.exe"));
         let silent = !manual
-            && installed == std::env::current_exe().ok()
+            && alias::package_family().is_some()
             && self
                 .windows
                 .iter()
                 .all(|w| w.empty_session() && !w.frame.visible());
         if !silent {
             self.show(self.recent());
-            if !dialog::confirm(owner,&format!("NoteXX {version} 업데이트를 설치할까요?\n\n열린 창을 닫고 사용자 설치 폴더에서 다시 시작합니다. 저장하지 않은 변경 사항은 먼저 확인합니다.")){return Ok(())}
+            if !dialog::confirm(owner,&format!("NoteXX {version} 업데이트를 설치할까요?\n\n열린 창을 닫고 MSIX 패키지를 설치한 뒤 다시 시작합니다. 저장하지 않은 변경 사항은 먼저 확인합니다.")){return Ok(())}
             for w in &mut self.windows {
                 if !w.confirm_all()? {
                     return Ok(());
@@ -516,8 +542,7 @@ impl App {
                 }
                 self.prefs.background = enable;
             }
-            Cmd::Zoom(n) => self.prefs.zoom = (self.prefs.zoom + n).clamp(50, 300),
-            Cmd::ZoomTo(n) => self.prefs.zoom = n.clamp(50, 300),
+
             _ => return Ok(()),
         }
         let dark = self.prefs.theme.dark();
@@ -548,7 +573,11 @@ impl App {
         if msg.message == WM_MOUSEWHEEL {
             if ctrl && !w.panel() {
                 let delta = (msg.wParam >> 16) as i16;
-                return send(Cmd::Zoom(if delta > 0 { 10 } else { -10 }));
+                let total = f.wheel.get() + i32::from(delta);
+                // A wheel detent is 120 units, for a ten percentage point change.
+                // Precision wheels can update before the first full detent.
+                f.wheel.set(total % 12);
+                return total.abs() < 12 || send(Cmd::Zoom(total / 12));
             }
             return false;
         }
@@ -581,6 +610,10 @@ impl App {
         }
         if ctrl && !alt {
             match key {
+                VK_1..=VK_9 if !shift => return send(Cmd::Tab((key - VK_1) as usize)),
+                VK_NUMPAD1..=VK_NUMPAD9 if !shift => {
+                    return send(Cmd::Tab((key - VK_NUMPAD1) as usize))
+                }
                 VK_Q => return send(Cmd::Quit),
                 VK_T => return send(Cmd::New),
                 VK_N if shift => return send(Cmd::NewWindow),
@@ -589,7 +622,7 @@ impl App {
                 VK_O => return send(Cmd::Open),
                 VK_TAB => return send(Cmd::Cycle(shift)),
                 VK_OEM_COMMA => return send(Cmd::Panel),
-                VK_W if panel => return send(Cmd::Back),
+
                 VK_W => return send(Cmd::Close),
                 _ => (),
             }
@@ -608,9 +641,9 @@ impl App {
             let cmd = match key {
                 VK_S if shift => Cmd::SaveAs,
                 VK_S => Cmd::Save,
-                VK_1 => Cmd::View(View::Write),
-                VK_2 => Cmd::View(View::Split),
-                VK_3 => Cmd::View(View::Preview),
+                VK_L if shift => Cmd::View(View::Styled),
+                VK_E if shift => Cmd::View(View::Write),
+                VK_P if shift => Cmd::View(View::Split),
                 VK_P => Cmd::View(if w.view() == View::Preview {
                     View::Write
                 } else {
@@ -622,6 +655,7 @@ impl App {
                 VK_ADD | VK_OEM_PLUS => Cmd::Zoom(10),
                 VK_SUBTRACT | VK_OEM_MINUS => Cmd::Zoom(-10),
                 _ if field => return false,
+                VK_V => Cmd::Paste,
                 VK_B => Cmd::Mark(Mark::Bold),
                 VK_I => Cmd::Mark(Mark::Italic),
                 VK_E => Cmd::Mark(Mark::Code),
@@ -646,6 +680,7 @@ impl App {
             return send(cmd);
         }
         match key {
+            VK_INSERT if shift && !field => send(Cmd::Paste),
             VK_ESCAPE if w.search() != Search::Closed => send(Cmd::Search(Search::Closed)),
             VK_ESCAPE if w.view() != View::Write => send(Cmd::View(View::Write)),
             VK_RETURN if field && msg.hwnd == f.replacement => send(Cmd::ReplaceOne),

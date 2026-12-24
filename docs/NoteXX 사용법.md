@@ -1,6 +1,10 @@
 # NoteXX 시작하기
 
-**Ctrl+2**를 누르면 원문과 미리보기를 나란히 볼 수 있습니다. 가운데 선을 끌어 양쪽 너비를 조절하세요.
+**Ctrl+Shift+P**를 누르면 원문과 미리보기를 나란히 볼 수 있습니다. 가운데 선을 끌어 양쪽 너비를 조절하세요.
+
+**Ctrl+Shift+L**을 누르면 Markdown 기호를 직접 편집하면서 제목과 강조 서식을 볼 수 있습니다. 분할 보기와 미리 보기에서는 체크박스를 클릭해 원문에 반영하고 **Ctrl+Z**로 되돌릴 수 있습니다.
+
+스크린샷을 복사해 편집기에 **Ctrl+V**로 붙여넣으면 분할 보기에서 그림이 보입니다. 문서에는 NoteXX 전용 링크가 저장됩니다. 다른 컴퓨터로 옮길 때는 `%LOCALAPPDATA%\NoteXX\Images`의 PNG도 같은 위치로 복사하세요. 링크를 지워도 파일은 남습니다.
 
 ## 첫 메모 쓰기
 
@@ -17,6 +21,7 @@
 | 새 탭 | Ctrl+T |
 | 새 창 | Ctrl+Shift+N |
 | 탭을 새 창으로 이동 | Ctrl+Shift+M |
+| 탭 번호로 이동 | Ctrl+1~9 |
 | 다음 탭 | Ctrl+Tab |
 | 이전 탭 | Ctrl+Shift+Tab |
 | 탭 닫기 | Ctrl+W |
@@ -25,10 +30,13 @@
 | 다른 이름으로 저장 | Ctrl+Shift+S |
 | 찾기 | Ctrl+F |
 | 바꾸기 | Ctrl+H |
-| 편집 | Ctrl+1 |
-| 분할 보기 | Ctrl+2 |
-| 미리 보기 | Ctrl+3 |
-| 설정 | Ctrl+, |
+| 편집 | Ctrl+Shift+E |
+| 분할 보기 | Ctrl+Shift+P |
+| 미리 보기 켜기·끄기 | Ctrl+P |
+| 확대·축소 | Ctrl+마우스 휠 |
+| 기본 배율 | Ctrl+0 |
+| 설정 탭 열기 | Ctrl+, |
+| Markdown 편집 미리 보기 | Ctrl+Shift+L |
 | 완전히 종료 | Ctrl+Q |
 
 **F6**을 누르고 화살표나 Tab으로 도구를 고를 수 있습니다. Enter로 실행하고 Esc로 편집기에 돌아갑니다.
@@ -67,12 +75,20 @@ fn main() {
 
 설정의 **자동 업데이트**를 켜면 시작 후 30초와 이후 하루 간격으로 GitHub에서 새 버전을 확인합니다. 직접 확인하려면 **업데이트 확인**을 누르세요. 설치 전에는 문서를 저장하세요. 설치된 앱이 빈 문서 하나로 백그라운드에 있을 때는 자동으로 설치하고 다시 대기합니다.
 
-## Win + R에서 notepad 열기
+## MSIX 설치와 이전
 
-1. `NoteXX.exe`를 계속 사용할 폴더에 둡니다.
-2. 설정에서 **Win + R에서 notepad 연결**을 켜고 확인합니다.
-3. Win + R을 누르고 `notepad`를 입력합니다.
+1. 기존 MSI나 포터블 버전에서 **Win + R에서 notepad 연결**을 켰다면 먼저 끕니다. 작성 중인 문서를 저장하고 **Ctrl+Q**로 완전히 종료합니다.
+2. 기존 MSI 설치판은 Windows 설정의 **설치된 앱**에서 제거합니다. MSI와 MSIX는 서로 다른 설치 방식이므로 최초 한 번 직접 전환합니다. 설정과 붙여넣은 이미지는 `%LOCALAPPDATA%\NoteXX`에 있습니다. 다른 PC로 옮길 때는 이 폴더도 백업하세요.
+3. 정식 서명된 `.msix` 파일을 열어 설치합니다. 파일명이 `-test.msix`로 끝나면 아래 테스트 인증서 절차를 먼저 따릅니다.
+4. NoteXX **설정 → Windows 앱 실행 별칭** 또는 Windows **설정 → 앱 → 고급 앱 설정 → 앱 실행 별칭**에서 `notexx.exe`를 확인합니다. Win+R에서 `notexx`를 실행하세요. `notepad`도 사용하려면 해당 별칭에서 NoteXX를 선택하고, 충돌하면 기존 메모장의 같은 별칭을 끕니다. 시스템 경로나 정책에 따라 Windows 메모장이 먼저 실행될 수 있습니다.
 
-현재 사용자의 Windows 셸 실행 이름에 적용됩니다. 이 옵션을 끄면 이전 연결을 복원합니다. 실행 파일을 옮기거나 삭제하기 전에는 먼저 연결을 꺼 주세요.
+### 로컬 테스트 서명
 
-이전 버전(여백)에서 이미 연결했다면 NoteXX에서 같은 옵션을 켜고 이전을 확인하세요. 기존 연결을 해제할 때 필요한 복원 정보도 함께 옮겨집니다.
+직접 만든 테스트 빌드에만 사용하세요. 함께 받은 공개 인증서의 SHA-256을 빌드한 사람이 제공한 값과 대조해야 합니다. 인증서 신뢰는 PC 전체에 적용됩니다. 신뢰할 수 있는 파일에 한해 관리자 PowerShell에서 아래 명령을 실행합니다.
+
+```powershell
+Get-FileHash .\NoteXX-1.3.0-x64-test.cer -Algorithm SHA256
+Import-Certificate -FilePath .\NoteXX-1.3.0-x64-test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+```
+
+테스트를 마치면 테스트 앱을 제거하고 `certlm.msc`에서 **신뢰할 수 있는 사람 → 인증서**를 열어 해당 지문과 일치하는 인증서만 제거합니다. 정식 인증서의 발급 대상이 바뀌면 패키지 ID도 달라지므로 테스트 앱을 제거한 후 정식판을 설치합니다. [Microsoft 서명 가이드](https://learn.microsoft.com/en-us/windows/msix/package/sign-msix-package-guide)

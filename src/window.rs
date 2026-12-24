@@ -136,9 +136,10 @@ pub struct Window {
     pub frame: Rc<Frame>,
     tabs: Vec<Tab>,
     active: usize,
-    next_number: usize,
     index: std::cell::RefCell<TextIndex>,
     scroll_map: std::cell::RefCell<markdown::ScrollMap>,
+    tasks: std::cell::RefCell<Vec<(i32, i32, bool)>>,
+    width_dependent: std::cell::Cell<bool>,
 }
 
 impl Drop for Window {
@@ -156,9 +157,10 @@ impl Window {
             frame,
             tabs: Vec::new(),
             active: 0,
-            next_number: 1,
             index: std::cell::RefCell::default(),
             scroll_map: std::cell::RefCell::default(),
+            tasks: Default::default(),
+            width_dependent: std::cell::Cell::new(false),
         };
         result.add(None, None, false)?;
         Ok(result)
@@ -179,7 +181,11 @@ impl Window {
         self.tabs.len()
     }
     pub fn current(&self) -> usize {
-        self.active
+        if self.panel() {
+            self.count()
+        } else {
+            self.active
+        }
     }
     pub fn source(&self) -> Edit {
         self.tabs[self.active].edit
@@ -255,14 +261,7 @@ impl Window {
         edit.zoom(cfg.zoom);
         edit.listen();
         let markdown = path.as_deref().is_some_and(document::is_markdown);
-        let untitled = if self.next_number == 1 {
-            "제목 없음".into()
-        } else {
-            format!("제목 없음 {}", self.next_number)
-        };
-        if path.is_none() {
-            self.next_number += 1;
-        }
+        let untitled = "제목 없음".to_owned();
         let baseline = Baseline::new(&format, source, edit.len());
         let tab = Tab {
             edit,
@@ -304,18 +303,24 @@ impl Window {
         self.index.borrow_mut().invalidate();
         let tab = &self.tabs[self.active];
         self.frame.cancel_preview();
-        if tab.view != View::Write {
+        if matches!(tab.view, View::Split | View::Preview) {
             self.ensure_preview()?;
         }
         self.frame.set_editor(tab.edit);
+        tab.edit.zoom(self.frame.screen.borrow().settings.zoom);
         let faces: Vec<_> = self.tabs.iter().map(Tab::face).collect();
         self.title(&faces[self.active]);
         {
             let mut screen = self.frame.screen.borrow_mut();
             screen.tabs = faces;
+            if screen.settings_open {
+                screen.tabs.push(Self::settings_face());
+            }
             screen.active = self.active;
             screen.panel = false;
-            screen.font_page = false;
+            if !screen.settings_open {
+                screen.font_page = false;
+            }
             screen.view = tab.view;
             screen.eol = tab.format.eol_name();
             screen.encoding = tab.format.encoding.name();
@@ -352,6 +357,7 @@ impl Window {
         }
         if i == self.active {
             self.index.borrow_mut().invalidate();
+            self.tasks.borrow_mut().clear();
             self.status();
             if self.view() != View::Write && !self.panel() {
                 self.frame.preview_later();
@@ -371,6 +377,9 @@ impl Window {
         self.frame.status();
     }
     pub fn select(&mut self, i: usize) -> io::Result<()> {
+        if i == self.count() && self.frame.screen.borrow().settings_open && !self.panel() {
+            return self.toggle_panel();
+        }
         if i >= self.count() {
             return Ok(());
         }
@@ -406,7 +415,6 @@ impl Window {
         // After reparenting, neither window may be dropped on a preview error.
         let moved = self.tabs.remove(self.active);
         let blank = std::mem::replace(&mut other.tabs[0], moved);
-        other.next_number = self.next_number;
         self.active = self.active.min(self.count() - 1);
         self.frame.set_editor(self.source());
         other.frame.set_editor(other.source());
@@ -425,12 +433,29 @@ impl Window {
     }
 
     pub fn close_tab(&mut self, i: usize) -> io::Result<bool> {
+        let panel = self.panel();
+        if i == self.count() && self.frame.screen.borrow().settings_open {
+            if panel {
+                self.toggle_panel()?;
+            } else {
+                let mut d = self.frame.screen.borrow_mut();
+                d.settings_open = false;
+                d.font_page = false;
+                d.tabs.pop();
+                drop(d);
+                self.frame.reflow();
+            }
+            return Ok(false);
+        }
         if i >= self.count() || !self.confirm_tab(i)? {
             return Ok(false);
         }
         if self.count() == 1 {
-            self.next_number = 1;
             self.add(None, None, true)?;
+            if self.frame.screen.borrow().settings_open {
+                self.toggle_panel()?;
+                return Ok(false);
+            }
             return Ok(true);
         }
         self.remember_positions();
@@ -443,6 +468,9 @@ impl Window {
         let result = self.activate(target);
         removed.edit.destroy();
         result?;
+        if panel {
+            self.toggle_panel()?;
+        }
         Ok(false)
     }
     pub fn confirm_all(&mut self) -> io::Result<bool> {
@@ -512,7 +540,7 @@ impl Window {
             let c = Palette::new(d.dark);
             preview.palette(d.dark, c.paper, c.ink, None);
             preview.zoom(d.settings.zoom);
-            self.frame.preview.set(preview.0);
+            self.frame.set_preview(preview);
         }
         Ok(())
     }
@@ -528,7 +556,7 @@ impl Window {
         if tab.view != View::Preview {
             tab.source_position.set(tab.edit.top_character());
         }
-        if tab.view != View::Write && !self.frame.preview.get().is_null() {
+        if matches!(tab.view, View::Split | View::Preview) && !self.frame.preview.get().is_null() {
             let pos = Edit(self.frame.preview.get()).top_character();
             tab.read_position.set(pos);
             if tab.view == View::Preview && tab.edit.len() <= PREVIEW_LIMIT {
@@ -552,9 +580,25 @@ impl Window {
         self.frame.focus_body();
         self.restore_positions();
     }
+    fn style_source(&self, styled: bool) -> io::Result<()> {
+        let ed = self.source();
+        let d = self.frame.screen.borrow();
+        let colors = Palette::new(d.dark);
+        let font = d.settings.font;
+        drop(d);
+        let source = if styled && ed.len() <= PREVIEW_LIMIT {
+            Some(ed.text()?)
+        } else {
+            None
+        };
+        ed.style(font, colors.ink, colors.accent, source.as_deref())
+    }
     pub fn render(&self, reset: bool) -> io::Result<()> {
         if self.view() == View::Write || self.panel() {
             return Ok(());
+        }
+        if self.view() == View::Styled {
+            return self.style_source(true);
         }
         self.ensure_preview()?;
         let width = self.frame.layout.borrow().preview.w;
@@ -579,13 +623,72 @@ impl Window {
             preview.top_character()
         };
         preview.set_preview(&rtf.rtf, position)?;
+        self.width_dependent.set(rtf.has_table || rtf.has_image);
+        let units = preview.units(false)?;
+        let mut tasks = self.tasks.borrow_mut();
+        tasks.clear();
+        let mut iter = rtf.tasks.into_iter().peekable();
+        let mut start = 0;
+        for (i, line) in units.split(|&ch| ch == 13).enumerate() {
+            if let Some((_, src, done)) = iter.next_if(|t| t.0 == i) {
+                let mark = if done { '☑' } else { '☐' } as u16;
+                if let Some(col) = line.iter().position(|&c| c == mark) {
+                    tasks.push(((start + col) as i32, src, done));
+                }
+            }
+            start += line.len() + 1;
+        }
+        drop(tasks);
         preview.zoom(zoom);
         self.scroll_map.replace(markdown::ScrollMap::build(
             self.source().len(),
             rtf.starts,
-            &preview.units(false)?,
+            &units,
         ));
         self.scroll();
+        Ok(())
+    }
+    pub fn toggle_task(&self, pt: windows_sys::Win32::Foundation::POINT) -> io::Result<()> {
+        if self.panel() || !matches!(self.view(), View::Preview | View::Split) {
+            return Ok(());
+        }
+        let preview = Edit(self.frame.preview.get());
+        if preview.selection().start != preview.selection().end {
+            return Ok(());
+        }
+        let caret = preview.char_at(pt);
+        let tasks = self.tasks.borrow();
+        let first = tasks.partition_point(|t| t.0 < caret - 1);
+        let found = tasks[first..]
+            .iter()
+            .take_while(|t| t.0 <= caret)
+            .copied()
+            .find(|&(cp, _, _)| {
+                let a = preview.point(cp);
+                let b = preview.point(cp + 1);
+                pt.x >= a.x && pt.x < b.x && pt.y >= a.y && pt.y < a.y + (b.x - a.x) * 3 / 2
+            });
+        drop(tasks);
+        if let Some((_, pos, done)) = found {
+            let ed = self.source();
+            let units = ed.units(false)?;
+            if pos < 1
+                || !matches!(
+                    units.get(pos as usize - 1..=pos as usize + 1),
+                    Some([91, 32 | 88 | 120, 93])
+                )
+            {
+                return Ok(());
+            }
+            let sel = ed.selection();
+            let top = ed.top_character();
+            ed.select(pos, pos + 1);
+            ed.replace(if done { " " } else { "x" });
+            ed.select(sel.start, sel.end);
+            ed.scroll_to(top);
+            self.content_changed(ed.0);
+            self.render(false)?;
+        }
         Ok(())
     }
     pub fn scroll(&self) {
@@ -596,11 +699,15 @@ impl Window {
     }
     pub fn set_view(&mut self, view: View) -> io::Result<()> {
         self.remember_positions();
-        if view != View::Write {
+        if matches!(view, View::Split | View::Preview) {
             self.ensure_preview()?;
         }
         let tab = &mut self.tabs[self.active];
-        let from_write = tab.view == View::Write;
+        let from_write = matches!(tab.view, View::Write | View::Styled);
+        if tab.view == View::Styled && view != View::Styled {
+            self.style_source(false)?;
+        }
+        let tab = &mut self.tabs[self.active];
         tab.view = view;
         if view != View::Write && tab.path.is_none() {
             tab.markdown = true;
@@ -616,6 +723,25 @@ impl Window {
         }
         self.focus_and_restore();
         Ok(())
+    }
+
+    pub fn quick_zoom(&self, zoom: i32) {
+        self.frame.screen.borrow_mut().settings.zoom = zoom;
+        if self.panel() {
+            return;
+        }
+        if self.view() != View::Preview {
+            self.source().zoom(zoom);
+        }
+        if matches!(self.view(), View::Split | View::Preview) && !self.frame.preview.get().is_null()
+        {
+            Edit(self.frame.preview.get()).zoom(zoom);
+            // Table tab stops and image sizes depend on the available width in twips.
+            if self.width_dependent.get() {
+                self.frame.preview_later();
+            }
+        }
+        self.frame.status();
     }
 
     pub fn preferences(&self, cfg: Settings, dark: bool) -> io::Result<()> {
@@ -652,7 +778,7 @@ impl Window {
             self.frame.theme();
         }
         self.frame.reflow();
-        if theme_changed || old.zoom != cfg.zoom {
+        if theme_changed || old.font != cfg.font || old.zoom != cfg.zoom {
             self.render(false)?;
         }
         if !self.panel() {
@@ -666,20 +792,36 @@ impl Window {
         self.frame.focus_body();
         self.frame.reflow();
     }
+    fn settings_face() -> TabFace {
+        TabFace {
+            name: "설정".into(),
+            hint: "설정".into(),
+            ..Default::default()
+        }
+    }
     pub fn toggle_panel(&self) -> io::Result<()> {
         if self.panel() {
+            self.frame.screen.borrow_mut().settings_open = false;
             self.refresh(true)?;
             self.focus_and_restore();
         } else {
             self.remember_positions();
-            let alias = alias::active().unwrap_or(false);
-            let legacy = !alias && alias::legacy_active().unwrap_or(false);
+            let packaged = alias::package_family().is_some();
+            let alias = !packaged && alias::active().unwrap_or(false);
+            let legacy = !packaged && !alias && alias::legacy_active().unwrap_or(false);
             let mut d = self.frame.screen.borrow_mut();
+            if !d.settings_open {
+                d.tabs.push(Self::settings_face());
+                d.settings_open = true;
+            }
+            d.active = self.count();
             d.panel = true;
+            d.packaged = packaged;
             d.alias = alias;
             d.legacy_alias = legacy;
             d.search = Search::Closed;
             drop(d);
+            self.title(&Self::settings_face());
             self.frame.reflow();
             self.frame.focus_body();
         }
@@ -709,8 +851,15 @@ fn field_text(hwnd: HWND) -> String {
 }
 
 impl Window {
-    fn show_search(&mut self, search: Search) -> io::Result<()> {
+    fn search_editor(&self) -> Edit {
         if self.view() == View::Preview {
+            Edit(self.frame.preview.get())
+        } else {
+            self.source()
+        }
+    }
+    fn show_search(&mut self, search: Search) -> io::Result<()> {
+        if self.view() == View::Preview && search == Search::Replace {
             self.set_view(View::Split)?;
         }
         let old = self.search();
@@ -720,7 +869,10 @@ impl Window {
             search
         };
         self.frame.screen.borrow_mut().search = search;
-        self.frame.reflow();
+        if old == Search::Closed {
+            self.frame.screen.borrow_mut().search_bottom = false;
+        }
+        self.frame.arrange_search();
         if search == Search::Closed {
             self.frame.focus_body();
             self.frame.screen.borrow_mut().notice.clear();
@@ -728,9 +880,9 @@ impl Window {
         } else {
             let query = self.frame.query;
             if old == Search::Closed {
-                let r = self.source().selection();
+                let r = self.search_editor().selection();
                 if r.end > r.start && r.end - r.start < 8192 {
-                    let s = self.source().selected()?;
+                    let s = self.search_editor().selected()?;
                     if !s.contains('\r') {
                         unsafe {
                             SetWindowTextW(query, wide(&s).as_ptr());
@@ -752,13 +904,13 @@ impl Window {
         let next = if focus == query && self.search() == Search::Replace {
             replacement
         } else if focus == query || focus == replacement {
-            self.source().0
+            self.search_editor().0
         } else {
             query
         };
         unsafe {
             SetFocus(next);
-            if next != self.source().0 {
+            if next == query || next == replacement {
                 SendMessageW(next, EM_SETSEL, 0, -1);
             }
         }
@@ -768,12 +920,12 @@ impl Window {
         if query.is_empty() {
             return self.show_search(Search::Find);
         }
-        if self.view() == View::Preview {
+        if self.view() == View::Preview && !matches!(cmd, Cmd::Find(_)) {
             self.set_view(View::Split)?;
         }
         let case = self.frame.screen.borrow().match_case;
         let to = field_text(self.frame.replacement);
-        let ed = self.source();
+        let ed = self.search_editor();
         let found = match cmd {
             Cmd::Find(back) => ed.find(&query, back, case),
             Cmd::ReplaceOne => ed.replace_one(&query, &to, case),
@@ -786,6 +938,28 @@ impl Window {
             }
             _ => false,
         };
+        if found && self.search() != Search::Closed {
+            let mut pt = windows_sys::Win32::Foundation::POINT::default();
+            unsafe {
+                SendMessageW(
+                    ed.0,
+                    WM_USER + 38,
+                    (&mut pt as *mut _) as usize,
+                    ed.selection().end as isize,
+                );
+                windows_sys::Win32::Graphics::Gdi::MapWindowPoints(ed.0, self.hwnd(), &mut pt, 1);
+            }
+            let card = self.frame.layout.borrow().overlay;
+            if pt.x >= card.x
+                && pt.y >= card.y - self.frame.scale.get().px(26)
+                && pt.y < card.bottom()
+            {
+                let mut d = self.frame.screen.borrow_mut();
+                d.search_bottom = !d.search_bottom;
+                drop(d);
+                self.frame.arrange_search();
+            }
+        }
         if !found {
             self.frame.notice("일치하는 내용이 없습니다.");
         }
@@ -800,12 +974,13 @@ impl Window {
             Cmd::View(view) => self.set_view(view)?,
             Cmd::FontPage if self.panel() => self.show_font_page(true),
             Cmd::Back if self.frame.screen.borrow().font_page => self.show_font_page(false),
+            Cmd::Panel if self.panel() => (),
             Cmd::Panel | Cmd::Back => self.toggle_panel()?,
             Cmd::Tab(i) => self.select(i)?,
             Cmd::MoveTab(a, b) => self.reorder(a, b)?,
             Cmd::Cycle(back) => {
-                let count = self.count();
-                self.select((self.active + if back { count - 1 } else { 1 }) % count)?;
+                let count = self.count() + usize::from(self.frame.screen.borrow().settings_open);
+                self.select((self.current() + if back { count - 1 } else { 1 }) % count)?;
             }
             Cmd::Mark(mark) => {
                 if self.view() == View::Preview {
@@ -853,9 +1028,25 @@ impl Window {
                 target.command(WM_COPY);
             }
             Cmd::SelectAll => target.select(0, -1),
-            Cmd::Paste | Cmd::Cut | Cmd::Undo | Cmd::Redo | Cmd::Delete if !read_only => {
+            Cmd::Paste if !read_only => {
+                if crate::images::available() {
+                    let link = crate::images::paste(self.hwnd())?;
+                    target.replace(&link);
+                    self.content_changed(target.0);
+                    self.set_view(View::Split)?;
+                } else {
+                    target.paste_text();
+                }
+            }
+            Cmd::Undo | Cmd::Redo if read_only => {
+                self.source()
+                    .command(if cmd == Cmd::Undo { EM_UNDO } else { EM_REDO });
+                self.tabs[self.active].check_baseline(true);
+                self.content_changed(self.source().0);
+                self.render(false)?;
+            }
+            Cmd::Cut | Cmd::Undo | Cmd::Redo | Cmd::Delete if !read_only => {
                 target.command(match cmd {
-                    Cmd::Paste => WM_PASTE,
                     Cmd::Cut => WM_CUT,
                     Cmd::Undo => EM_UNDO,
                     Cmd::Redo => EM_REDO,
@@ -886,16 +1077,79 @@ impl Window {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn test_window() -> Window {
+    pub(crate) fn test_window() -> Window {
         static INIT: std::sync::Once = std::sync::Once::new();
         INIT.call_once(|| {
             crate::edit::load_library().unwrap();
             crate::frame::register().unwrap();
         });
         Window::new(Settings::default(), 0).unwrap()
+    }
+
+    #[test]
+    fn settings_tab_and_plain_title() {
+        let _guard = crate::edit::test_ui();
+        let mut w = test_window();
+        w.blank().unwrap();
+        assert!(w
+            .frame
+            .screen
+            .borrow()
+            .tabs
+            .iter()
+            .all(|t| t.name == "제목 없음"));
+        w.toggle_panel().unwrap();
+        assert_eq!(w.current(), 2);
+        w.select(0).unwrap();
+        assert_eq!(w.frame.screen.borrow().tabs.len(), 3);
+        w.edit_command(Cmd::Cycle(true)).unwrap();
+        assert!(w.panel());
+        assert!(!w.close_tab(2).unwrap());
+        assert_eq!(w.current(), 0);
+        assert_eq!(w.frame.screen.borrow().tabs.len(), 2);
+    }
+    #[test]
+    fn styled_source_and_task_clicks() {
+        let _guard = crate::edit::test_ui();
+        let mut w = test_window();
+        let ed = w.source();
+        let original = "# 제목 📓\r\r☐ **가**\r\r- [ ] 첫 항목\r- [x] 둘째";
+        ed.replace(original);
+        ed.saved();
+        ed.select(2, 4);
+        w.set_view(View::Styled).unwrap();
+        assert_eq!(ed.selected().unwrap(), "제목");
+        assert!(ed.test_font(true).1 > 260);
+        assert_eq!(ed.test_font(true).2 & 1, 1);
+        assert_eq!(ed.text().unwrap(), original);
+        assert!(!ed.modified());
+        ed.replace("수정");
+        w.render(false).unwrap();
+        w.edit_command(Cmd::Undo).unwrap();
+        assert_eq!(ed.text().unwrap(), original);
+        w.set_view(View::Preview).unwrap();
+        assert_eq!(ed.test_font(true).1, 260);
+        assert_eq!(w.tasks.borrow().len(), 2);
+        let preview = Edit(w.frame.preview.get());
+        for i in [0, 1] {
+            let cp = w.tasks.borrow()[i].0;
+            let mut point = preview.point(cp);
+            point.x += 2;
+            point.y += 3;
+            w.toggle_task(point).unwrap();
+        }
+        assert_eq!(
+            ed.text().unwrap(),
+            original
+                .replace("[ ] 첫", "[x] 첫")
+                .replace("[x] 둘", "[ ] 둘")
+        );
+        w.edit_command(Cmd::Undo).unwrap();
+        w.edit_command(Cmd::Undo).unwrap();
+        assert_eq!(ed.text().unwrap(), original);
     }
 
     #[test]
@@ -941,6 +1195,62 @@ mod tests {
             .unwrap();
         for ed in [first, second, w.source()] {
             assert_eq!(ed.font_for_test(), ("Consolas".to_owned(), 260, 0));
+        }
+    }
+
+    #[test]
+    fn preview_search_keeps_pane_and_finds_rendered_text() {
+        let _guard = crate::edit::test_ui();
+        let mut w = test_window();
+        w.source().replace("# Hello **NoteXX**");
+        w.set_view(View::Preview).unwrap();
+        let rect = w.frame.layout.borrow().preview;
+        w.show_search(Search::Find).unwrap();
+        unsafe {
+            SetWindowTextW(w.frame.query, wide("Hello NoteXX").as_ptr());
+        }
+        w.search_command(Cmd::Find(false)).unwrap();
+        assert_eq!(w.view(), View::Preview);
+        assert_eq!(w.search_editor().selected().unwrap(), "Hello NoteXX");
+        assert_eq!(w.frame.layout.borrow().preview, rect);
+        w.show_search(Search::Closed).unwrap();
+        assert_eq!(w.view(), View::Preview);
+    }
+    #[test]
+    fn fixed_margins_across_native_zoom_and_search() {
+        use windows_sys::Win32::{Foundation::POINT, UI::Controls::EM_GETRECT};
+        let _guard = crate::edit::test_ui();
+        let mut w = test_window();
+        w.source().replace(&"한글 abc 0123456789\r".repeat(300));
+        w.source().select(0, 0);
+        let rect = w.frame.layout.borrow().editor;
+        for mode in [Search::Find, Search::Replace, Search::Closed] {
+            w.show_search(mode).unwrap();
+            assert_eq!(w.frame.layout.borrow().editor, rect);
+        }
+        let mut first = None;
+        for z in [100, 110, 125, 150, 200, 300, 50, 100] {
+            let start = std::time::Instant::now();
+            w.quick_zoom(z);
+            let dt = start.elapsed();
+            let mut rc = RECT::default();
+            let mut pos = POINT::default();
+            unsafe {
+                SendMessageW(w.source().0, EM_GETRECT, 0, (&mut rc as *mut _) as isize);
+                SendMessageW(w.source().0, WM_USER + 38, (&mut pos as *mut _) as usize, 0);
+                windows_sys::Win32::Graphics::Gdi::MapWindowPoints(
+                    w.source().0,
+                    w.hwnd(),
+                    &mut pos,
+                    1,
+                );
+            }
+            eprintln!(
+                "zoom {z} {dt:?} rect {} {} pos {} {}",
+                rc.left, rc.top, pos.x, pos.y
+            );
+            let base = first.get_or_insert((rc.left, rc.top, pos.x, pos.y));
+            assert_eq!(*base, (rc.left, rc.top, pos.x, pos.y));
         }
     }
 

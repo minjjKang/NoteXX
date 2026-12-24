@@ -153,6 +153,7 @@ pub struct PaintState<'a> {
     pub pressed: Option<Cmd>,
     pub focus: Option<Cmd>,
     pub maximized: bool,
+    pub snapped: bool,
     pub query: HWND,
     pub replacement: HWND,
 }
@@ -163,7 +164,7 @@ struct Canvas<'a> {
     ui: &'a PaintState<'a>,
 }
 
-pub fn paint(hwnd: HWND, ui: &PaintState<'_>) {
+pub fn paint(hwnd: HWND, ui: &PaintState<'_>, overlay: bool) {
     // Only allocate a bitmap for the invalidated region. A cursor move normally
     // touches just the status line, even on a maximized high-DPI display.
     unsafe {
@@ -182,9 +183,17 @@ pub fn paint(hwnd: HWND, ui: &PaintState<'_>) {
                 null_mut()
             };
             let saved = SaveDC(dc);
-            if buffered {
-                SetViewportOrgEx(mem, -r.left, -r.top, null_mut());
-            }
+            let origin = if overlay {
+                ui.layout.overlay
+            } else {
+                Rect::default()
+            };
+            SetViewportOrgEx(
+                dc,
+                -origin.x - if buffered { r.left } else { 0 },
+                -origin.y - if buffered { r.top } else { 0 },
+                null_mut(),
+            );
             SetBkMode(dc, TRANSPARENT as i32);
             SelectObject(dc, GetStockObject(NULL_PEN));
             SelectObject(dc, GetStockObject(DC_BRUSH));
@@ -193,7 +202,11 @@ pub fn paint(hwnd: HWND, ui: &PaintState<'_>) {
                 colors: Palette::new(ui.display.dark),
                 ui,
             };
-            canvas.scene(r.top, r.bottom);
+            if overlay {
+                canvas.search_overlay();
+            } else {
+                canvas.scene(r.top, r.bottom);
+            }
             RestoreDC(dc, saved);
             if buffered {
                 BitBlt(dest, r.left, r.top, width, height, mem, 0, 0, SRCCOPY);
@@ -272,6 +285,37 @@ impl Canvas<'_> {
             color,
         );
     }
+    fn search_overlay(&self) {
+        let ui = self.ui;
+        let (l, c, p) = (ui.layout, self.colors, |i| self.px(i));
+        let r = l.overlay;
+        self.round(r, 10, c.muted);
+        self.round(r.inset(1, 1), 9, c.base);
+        let focus = unsafe { GetFocus() };
+        for (field, hwnd) in [(l.find_box, ui.query), (l.replace_box, ui.replacement)] {
+            if field.w == 0 {
+                continue;
+            }
+            self.round(field, 5, c.line);
+            self.round(field.inset(1, 1), 5, c.field);
+            let active = focus == hwnd;
+            let h = if active { p(2) } else { 1 };
+            self.rect(
+                Rect::new(field.x + p(2), field.bottom() - h, field.w - p(4), h),
+                if active { c.accent } else { c.muted },
+            );
+        }
+        self.icon(
+            Rect::new(l.find_box.x + p(5), l.find_box.y, p(26), l.find_box.h),
+            "\u{e721}",
+            c.dim,
+        );
+        for &(cmd, b) in &l.buttons {
+            if b.y >= r.y && b.bottom() <= r.bottom() {
+                self.button(cmd, b);
+            }
+        }
+    }
     fn scene(&self, top: i32, bottom: i32) {
         let ui = self.ui;
         let (l, d, f, c, p) = (ui.layout, ui.display, ui.fonts, self.colors, |i| self.px(i));
@@ -288,41 +332,6 @@ impl Canvas<'_> {
                     self.rect(r, c.line);
                 }
                 self.round(l.modes, 7, c.switch);
-            }
-            if d.search != Search::Closed {
-                let end = if d.search == Search::Replace {
-                    l.replace_box.bottom()
-                } else {
-                    l.find_box.bottom()
-                };
-                self.rect(
-                    Rect::new(
-                        0,
-                        l.toolbar.bottom(),
-                        l.area.w,
-                        end - l.toolbar.bottom() + p(8),
-                    ),
-                    c.base,
-                );
-                let focus = unsafe { GetFocus() };
-                for (field, hwnd) in [(l.find_box, ui.query), (l.replace_box, ui.replacement)] {
-                    if field.w == 0 {
-                        continue;
-                    }
-                    self.round(field, 5, c.line);
-                    self.round(field.inset(1, 1), 5, c.field);
-                    let active = focus == hwnd;
-                    let h = if active { p(2) } else { 1 };
-                    self.rect(
-                        Rect::new(field.x + p(2), field.bottom() - h, field.w - p(4), h),
-                        if active { c.accent } else { c.muted },
-                    );
-                }
-                self.icon(
-                    Rect::new(l.find_box.x + p(5), l.find_box.y, p(26), l.find_box.h),
-                    "\u{e721}",
-                    c.dim,
-                );
             }
             let body_top = l.editor.y.max(l.preview.y);
             self.rect(Rect::new(0, body_top - 1, l.area.w, 1), c.line);
@@ -355,6 +364,18 @@ impl Canvas<'_> {
         if let Some(r) = ui.focus.and_then(|cmd| l.button(cmd)) {
             unsafe {
                 DrawFocusRect(self.dc, &r.inset(p(2), p(2)).raw());
+            }
+        }
+        if ui.snapped {
+            let (w, h) = (l.area.w, l.area.h);
+            let edge = if d.dark { rgb(0x616369) } else { rgb(0xb0b4bb) };
+            for r in [
+                Rect::new(0, 0, w, 1),
+                Rect::new(0, h - 1, w, 1),
+                Rect::new(0, 0, 1, h),
+                Rect::new(w - 1, 0, 1, h),
+            ] {
+                self.rect(r, edge);
             }
         }
     }
@@ -398,8 +419,14 @@ impl Canvas<'_> {
             ),
             (
                 "\u{e756}",
-                "Win + R에서 notepad 연결",
-                if d.legacy_alias {
+                if d.packaged {
+                    "Windows 앱 실행 별칭"
+                } else {
+                    "Win + R에서 notepad 연결"
+                },
+                if d.packaged {
+                    "Windows 설정에서 notexx와 notepad를 관리합니다."
+                } else if d.legacy_alias {
                     "기존 연결을 NoteXX로 옮기려면 이 옵션을 켜세요."
                 } else {
                     "현재 사용자에게만 적용되며 언제든 복원할 수 있습니다."
@@ -477,6 +504,13 @@ impl Canvas<'_> {
                 self.center(
                     Rect::new(r.right() - p(40), r.y, p(26), r.h),
                     "\u{e76c}",
+                    f.caption,
+                    c.dim,
+                );
+            } else if i == 4 && d.packaged {
+                self.center(
+                    Rect::new(r.right() - p(52), r.y, p(36), r.h),
+                    "\u{e8a7}",
                     f.caption,
                     c.dim,
                 );
@@ -644,7 +678,7 @@ impl Canvas<'_> {
         match cmd {
             Cmd::Tab(index) => {
                 let tab = &d.tabs[index];
-                let active = index == d.active && !d.panel;
+                let active = index == d.active;
                 if active {
                     self.round(r, 9, c.base);
                     self.rect(
@@ -762,6 +796,7 @@ impl Canvas<'_> {
                 }
                 let (glyph, label) = match mode {
                     View::Write => ("\u{e70f}", "편집"),
+                    View::Styled => ("\u{e8d2}", "편집 미리 보기"),
                     View::Split => ("", "분할"),
                     View::Preview => ("\u{e890}", "미리 보기"),
                 };

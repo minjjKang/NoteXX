@@ -1,7 +1,7 @@
 //! Commands shared by the themed flyout and Windows' accessible menu fallback.
 mod flyout;
 use crate::{
-    command::{Cmd, Search, View},
+    command::{Cmd, Menu, Search, View},
     document::wide,
     markdown::Mark,
 };
@@ -50,6 +50,7 @@ fn glyph(c: Cmd) -> &'static str {
         Cmd::Reopen => "\u{e7c3}",
         Cmd::CloseWindow => "\u{e894}",
         Cmd::View(View::Write) => "\u{e70f}",
+        Cmd::View(View::Styled) => "\u{e8d2}",
         Cmd::View(View::Split) => "\u{e8a9}",
         Cmd::View(View::Preview) => "\u{e890}",
         Cmd::Mark(Mark::Bold) => "\u{e8dd}",
@@ -67,6 +68,7 @@ fn glyph(c: Cmd) -> &'static str {
 pub struct Popup {
     rows: Vec<Row>,
     tiles: usize,
+    pub bar: Option<Menu>,
 }
 
 impl Popup {

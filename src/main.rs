@@ -8,6 +8,7 @@ mod edit;
 mod event;
 mod font;
 mod frame;
+mod images;
 mod layout;
 mod markdown;
 mod paint;

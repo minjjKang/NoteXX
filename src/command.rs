@@ -8,6 +8,7 @@ use crate::{
 pub enum View {
     #[default]
     Write,
+    Styled,
     Split,
     Preview,
 }
@@ -127,9 +128,10 @@ impl Cmd {
             Mark(M::Quote) => "인용문",
             Mark(M::Link) => "링크 (Ctrl+K)",
             Mark(M::Task) => "체크리스트",
-            View(V::Write) => "편집 (Ctrl+1)",
-            View(V::Split) => "Markdown 분할 보기 (Ctrl+2)",
-            View(V::Preview) => "Markdown 미리 보기 (Ctrl+3)",
+            View(V::Write) => "편집 (Ctrl+Shift+E)",
+            View(V::Styled) => "Markdown 편집 미리 보기 (Ctrl+Shift+L)",
+            View(V::Split) => "Markdown 분할 보기 (Ctrl+Shift+P)",
+            View(V::Preview) => "Markdown 미리 보기 (Ctrl+P)",
             Search(S::Find) => "찾기 (Ctrl+F)",
             Search(S::Closed) => "찾기 닫기 (Esc)",
             Search(S::Replace) => "바꾸기 (Ctrl+H)",

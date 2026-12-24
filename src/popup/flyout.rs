@@ -24,6 +24,13 @@ use windows_sys::{
     },
 };
 
+// Toolbar popups form one menu strip. Hover changes menus, while ordinary
+// toolbar commands require a click. A click following a hover must not close
+// the newly opened menu.
+fn redirect(current: crate::command::Menu, action: Cmd, click: bool) -> Option<Cmd> {
+    (action != Cmd::Show(current) && (click || matches!(action, Cmd::Show(_)))).then_some(action)
+}
+
 const CLASS: *const u16 = w!("NoteXX.Flyout.1");
 
 struct Geometry {
@@ -543,12 +550,12 @@ pub(super) fn track(
         if GetCapture() != hwnd {
             return Err(());
         }
-        Ok(view.pump(hwnd))
+        Ok(view.pump(hwnd, owner))
     }
 }
 
 impl Surface<'_> {
-    unsafe fn pump(&self, hwnd: HWND) -> Option<Cmd> {
+    unsafe fn pump(&self, hwnd: HWND, owner: HWND) -> Option<Cmd> {
         let s = self.layout.scale;
         let mut prefix = String::new();
         let mut last_key = Instant::now();
@@ -572,6 +579,20 @@ impl Surface<'_> {
                 break;
             }
             let (x, y) = (msg.pt.x - origin.x, msg.pt.y - origin.y);
+            if let Some(current) = self.menu.bar {
+                let click = msg.message == WM_LBUTTONDOWN;
+                let moved = msg.message == WM_MOUSEMOVE && dragging.is_none();
+                if (click || moved) && !self.layout.area.hit(msg.pt.x, msg.pt.y) {
+                    if let Some(action) = crate::frame::toolbar_at(owner, msg.pt) {
+                        if action == Cmd::Show(current) && click {
+                            continue;
+                        }
+                        if let Some(next) = redirect(current, action, click) {
+                            return Some(next);
+                        }
+                    }
+                }
+            }
             let hot = self.hit(x, y);
             let old = (
                 self.hot.get(),
@@ -719,6 +740,34 @@ unsafe fn redraw(hwnd: HWND) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn toolbar_hover_and_click_switch_without_dismissing_first() {
+        use crate::command::Menu;
+        for from in [
+            Menu::File,
+            Menu::Edit,
+            Menu::View,
+            Menu::Heading,
+            Menu::Format,
+        ] {
+            for to in [
+                Menu::File,
+                Menu::Edit,
+                Menu::View,
+                Menu::Heading,
+                Menu::Format,
+            ] {
+                for click in [false, true] {
+                    assert_eq!(
+                        redirect(from, Cmd::Show(to), click),
+                        (from != to).then_some(Cmd::Show(to))
+                    );
+                }
+            }
+            assert_eq!(redirect(from, Cmd::Panel, false), None);
+            assert_eq!(redirect(from, Cmd::Panel, true), Some(Cmd::Panel));
+        }
+    }
     #[test]
     fn choices_scroll_to_first_and_last_on_a_left_monitor() {
         let mut list = Popup::new();

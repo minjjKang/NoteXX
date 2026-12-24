@@ -74,6 +74,8 @@ pub struct Frame {
     fonts: RefCell<Fonts>,
     editor: Cell<HWND>,
     pub preview: Cell<HWND>,
+    pub wheel: Cell<i32>,
+    overlay: HWND,
     pub query: HWND,
     pub replacement: HWND,
     tips: HWND,
@@ -144,9 +146,23 @@ impl Frame {
                 SendMessageW(child, EM_SETLIMITTEXT, 8192, 0);
                 child
             };
+            let overlay = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                null(),
+                WS_CHILD | WS_CLIPSIBLINGS,
+                0,
+                0,
+                0,
+                0,
+                hwnd,
+                null_mut(),
+                instance,
+                null(),
+            );
             let query = field("찾을 내용");
             let replacement = field("바꿀 내용");
-            if query.is_null() || replacement.is_null() {
+            if overlay.is_null() || query.is_null() || replacement.is_null() {
                 let error = io::Error::last_os_error();
                 DestroyWindow(hwnd);
                 return Err(error);
@@ -182,6 +198,8 @@ impl Frame {
                 fonts: RefCell::new(fonts),
                 editor: Cell::new(null_mut()),
                 preview: Cell::new(null_mut()),
+                wheel: Cell::new(0),
+                overlay,
                 query,
                 replacement,
                 tips,
@@ -191,6 +209,7 @@ impl Frame {
                 focus: Cell::new(None),
             });
             FRAMES.with(|map| map.borrow_mut().insert(hwnd, frame.clone()));
+            SetWindowSubclass(overlay, Some(overlay_proc), 1, hwnd as usize);
             for h in [query, replacement] {
                 SetWindowSubclass(h, Some(field_proc), 1, hwnd as usize);
             }
@@ -266,11 +285,15 @@ impl Frame {
     pub fn invalidate(&self) {
         unsafe {
             InvalidateRect(self.hwnd, null(), 0);
+            InvalidateRect(self.overlay, null(), 0);
         }
     }
     fn invalidate_rect(&self, r: Rect) {
         unsafe {
             InvalidateRect(self.hwnd, &r.raw(), 0);
+            if self.layout.borrow().overlay.hit(r.mid_x(), r.mid_y()) {
+                InvalidateRect(self.overlay, null(), 0);
+            }
         }
     }
     pub fn status(&self) {
@@ -296,6 +319,12 @@ impl Frame {
             KillTimer(self.hwnd, PREVIEW_TIMER);
         }
     }
+    pub fn set_preview(&self, ed: Edit) {
+        self.preview.set(ed.0);
+        unsafe {
+            SetWindowSubclass(ed.0, Some(editor_proc), 2, self.hwnd as usize);
+        }
+    }
     pub fn set_editor(&self, editor: Edit) {
         let previous = self.editor.replace(editor.0);
         if previous != editor.0 {
@@ -311,6 +340,12 @@ impl Frame {
     }
 
     pub fn reflow(&self) {
+        self.arrange(false)
+    }
+    pub fn arrange_search(&self) {
+        self.arrange(true)
+    }
+    fn arrange(&self, search_only: bool) {
         unsafe {
             if IsIconic(self.hwnd) != 0 {
                 return;
@@ -330,6 +365,19 @@ impl Frame {
                     ShowWindow(h, SW_HIDE);
                     return;
                 }
+                // Rich Edit scales the formatting rectangle with EM_SETZOOM.
+                // Keep the page padding outside that coordinate system.
+                let r = if rich {
+                    let margin = if r.w < s.px(450) { s.px(17) } else { s.px(27) };
+                    Rect::new(
+                        r.x + margin,
+                        r.y + s.px(20),
+                        (r.w - 2 * margin).max(1),
+                        (r.h - s.px(29)).max(1),
+                    )
+                } else {
+                    r
+                };
                 SetWindowPos(
                     h,
                     null_mut(),
@@ -337,24 +385,22 @@ impl Frame {
                     r.y,
                     r.w,
                     r.h,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    (if rich { SWP_NOZORDER } else { 0 }) | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
                 if rich {
                     let mut client = RECT::default();
                     GetClientRect(h, &mut client);
-                    let margin = if r.w < s.px(450) { s.px(17) } else { s.px(27) };
-                    client.left = margin;
-                    client.top = s.px(20);
-                    client.right = (client.right - margin).max(margin + s.px(36));
-                    client.bottom = (client.bottom - s.px(9)).max(client.top + s.px(32));
-                    SendMessageW(h, EM_SETRECT, 0, (&client as *const RECT) as isize);
+                    SendMessageW(h, EM_SETRECTNP, 0, (&client as *const RECT) as isize);
+                    InvalidateRect(h, null(), 0);
                     if h == self.editor.get() && self.screen.borrow().settings.wrap {
                         Edit(h).hide_horizontal_bar();
                     }
                 }
             };
-            place(self.editor.get(), layout.editor, true);
-            place(self.preview.get(), layout.preview, true);
+            if !search_only {
+                place(self.editor.get(), layout.editor, true);
+                place(self.preview.get(), layout.preview, true);
+            }
             let field = |r: Rect, left: i32| {
                 if r.w <= 0 {
                     return Rect::default();
@@ -362,6 +408,14 @@ impl Frame {
                 let h = s.px(20);
                 Rect::new(r.x + s.px(left), r.mid_y() - h / 2, r.w - s.px(left + 8), h)
             };
+            let card = layout.overlay;
+            place(self.overlay, card, false);
+            if card.w > 0 {
+                let region = CreateRoundRectRgn(0, 0, card.w + 1, card.h + 1, s.px(20), s.px(20));
+                if !region.is_null() && SetWindowRgn(self.overlay, region, 1) == 0 {
+                    DeleteObject(region);
+                }
+            }
             place(self.query, field(layout.find_box, 35), false);
             place(self.replacement, field(layout.replace_box, 11), false);
             self.refresh_tools(&layout);
@@ -490,7 +544,7 @@ impl Frame {
         }
         self.invalidate();
     }
-    fn update_hover(&self, hit: Option<Cmd>) {
+    pub fn update_hover(&self, hit: Option<Cmd>) {
         let old = self.hover.replace(hit);
         if hit == old {
             return;
@@ -502,7 +556,7 @@ impl Frame {
             }
         }
     }
-    fn render(&self) {
+    fn render(&self, target: HWND) {
         let screen = self.screen.borrow();
         let layout = self.layout.borrow();
         let fonts = self.fonts.borrow();
@@ -513,14 +567,80 @@ impl Frame {
             hover: self.hover.get(),
             pressed: self.pressed.get(),
             focus: self.focus.get(),
+            snapped: unsafe { IsZoomed(self.hwnd) == 0 && IsWindowArranged(self.hwnd) != 0 },
             maximized: unsafe { IsZoomed(self.hwnd) != 0 },
             query: self.query,
             replacement: self.replacement,
         };
-        paint::paint(self.hwnd, &ui);
+        paint::paint(target, &ui, target == self.overlay);
     }
 }
 
+unsafe extern "system" fn overlay_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: usize,
+    lp: isize,
+    id: usize,
+    parent: usize,
+) -> isize {
+    if msg == WM_NCDESTROY {
+        RemoveWindowSubclass(hwnd, Some(overlay_proc), id);
+    }
+    let owner = parent as HWND;
+    if let Some(frame) = FRAMES.with(|f| f.borrow().get(&owner).cloned()) {
+        match msg {
+            WM_NCHITTEST => return HTCLIENT as isize,
+            WM_ERASEBKGND => return 1,
+            WM_PAINT => {
+                frame.render(hwnd);
+                return 0;
+            }
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                let mut pt = coords(lp);
+                MapWindowPoints(hwnd, owner, &mut pt, 1);
+                let hit = frame
+                    .layout
+                    .borrow()
+                    .hit(pt.x, pt.y)
+                    .filter(|cmd| *cmd != Cmd::Divider);
+                if msg == WM_MOUSEMOVE {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        hwndTrack: hwnd,
+                        dwFlags: TME_LEAVE,
+                        ..Default::default()
+                    };
+                    TrackMouseEvent(&mut track);
+                    frame.update_hover(hit);
+                } else if msg == WM_LBUTTONDOWN && hit.is_some() {
+                    frame.pressed.set(hit);
+                    SetCapture(owner);
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                return 0;
+            }
+            WM_MOUSELEAVE => {
+                frame.update_hover(None);
+                return 0;
+            }
+            _ => (),
+        }
+    }
+    DefSubclassProc(hwnd, msg, wp, lp)
+}
+
+pub fn toolbar_at(owner: HWND, mut pt: POINT) -> Option<Cmd> {
+    let frame = FRAMES.with(|m| m.borrow().get(&owner).cloned())?;
+    unsafe {
+        ScreenToClient(owner, &mut pt);
+    }
+    let l = frame.layout.borrow();
+    if !l.toolbar.hit(pt.x, pt.y) {
+        return None;
+    }
+    l.hit(pt.x, pt.y)
+}
 fn coords(lp: isize) -> POINT {
     POINT {
         x: lp as i16 as i32,
@@ -553,6 +673,13 @@ unsafe extern "system" fn editor_proc(
     id: usize,
     parent: usize,
 ) -> isize {
+    if id == 2 && msg == WM_LBUTTONUP {
+        queue(parent as HWND, Event::PreviewClick(coords(lp)));
+    }
+    if id == 1 && msg == WM_PASTE {
+        invoke(parent as HWND, Cmd::Paste);
+        return 0;
+    }
     if msg == WM_NCDESTROY {
         RemoveWindowSubclass(hwnd, Some(editor_proc), id);
     }
@@ -702,9 +829,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
     };
     match msg {
         WM_NCHITTEST => return hit_test(&frame, lp),
-        WM_PAINT => frame.render(),
+        WM_PAINT => frame.render(hwnd),
         WM_CLOSE => invoke(hwnd, Cmd::CloseWindow),
         WM_DROPFILES => queue(hwnd, Event::Files(shell::dropped_files(wp as _))),
+        WM_MOVE => frame.invalidate(),
         WM_SIZE if wp != SIZE_MINIMIZED as usize => {
             frame.reflow();
             SetTimer(hwnd, RESIZE_TIMER, 160, None);
@@ -780,6 +908,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             return GetStockObject(DC_BRUSH) as isize;
         }
         WM_TIMER => match wp {
+            904 => {
+                KillTimer(hwnd, 904);
+                queue(hwnd, Event::SaveZoom);
+            }
             PREVIEW_TIMER => {
                 KillTimer(hwnd, wp);
                 queue(hwnd, Event::RefreshPreview);

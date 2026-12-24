@@ -75,13 +75,16 @@ pub struct Display {
     pub active: usize,
     pub view: View,
     pub search: Search,
+    pub search_bottom: bool,
     pub match_case: bool,
     pub panel: bool,
+    pub settings_open: bool,
     pub font_page: bool,
     pub dark: bool,
     pub settings: Settings,
     pub alias: bool,
     pub legacy_alias: bool,
+    pub packaged: bool,
     pub checking: bool,
     pub position: String,
     pub count: String,
@@ -100,6 +103,7 @@ pub struct Layout {
     pub editor: Rect,
     pub preview: Rect,
     pub modes: Rect,
+    pub overlay: Rect,
     pub find_box: Rect,
     pub replace_box: Rect,
     pub separators: Vec<Rect>,
@@ -191,15 +195,15 @@ impl Layout {
         right -= p(12);
         l.labeled = width >= p(875);
         let widths = if l.labeled {
-            [p(69), p(69), p(96)]
+            [p(69), p(135), p(69), p(96)]
         } else {
-            [p(39); 3]
+            [p(35); 4]
         };
         let modes_width = widths.iter().sum::<i32>() + p(6);
         right -= modes_width;
         l.modes = Rect::new(right, l.toolbar.mid_y() - p(17), modes_width, p(34));
         let mut mx = right + p(3);
-        for (mode, width) in [View::Write, View::Split, View::Preview]
+        for (mode, width) in [View::Write, View::Styled, View::Split, View::Preview]
             .into_iter()
             .zip(widths)
         {
@@ -243,11 +247,19 @@ impl Layout {
             x += p(size);
         }
 
-        let mut top = l.toolbar.bottom();
+        let top = l.toolbar.bottom();
         if d.search != Search::Closed {
-            let start = p(16);
-            let bw = (width - start - p(242)).min(p(440));
-            l.find_box = Rect::new(start, top + p(8), bw, p(34));
+            let ow = (width - p(32)).min(p(474));
+            let oh = p(if d.search == Search::Replace { 96 } else { 54 });
+            let oy = if d.search_bottom {
+                l.status.y - oh - p(12)
+            } else {
+                top + p(12)
+            };
+            l.overlay = Rect::new(width - ow - p(16), oy, ow, oh);
+            let start = l.overlay.x + p(10);
+            let bw = ow - p(214);
+            l.find_box = Rect::new(start, oy + p(10), bw, p(34));
             let sy = l.find_box.y;
             let sx = l.find_box.right() + p(6);
             for (i, c) in [
@@ -263,19 +275,18 @@ impl Layout {
             }
             l.add(
                 Cmd::Search(Search::Closed),
-                Rect::new(width - p(51), sy, p(35), p(34)),
+                Rect::new(l.overlay.right() - p(44), sy, p(35), p(34)),
             );
-            top += p(50);
+            let top = sy + p(42);
             if d.search == Search::Replace {
                 l.replace_box = Rect::new(start, top, bw, p(34));
                 l.add(Cmd::ReplaceOne, Rect::new(sx, top, p(72), p(34)));
                 l.add(Cmd::ReplaceAll, Rect::new(sx + p(78), top, p(100), p(34)));
-                top += p(42);
             }
         }
         let body = Rect::new(0, top + 1, width, (l.status.y - top - 1).max(1));
         match d.view {
-            View::Write => l.editor = body,
+            View::Write | View::Styled => l.editor = body,
             View::Preview => l.preview = body,
             View::Split => {
                 let split = width
@@ -290,6 +301,9 @@ impl Layout {
                 l.preview = Rect::new(div.right(), body.y, width - div.right(), body.h);
                 l.add(Cmd::Divider, div);
             }
+        }
+        if l.overlay.w > 0 {
+            l.buttons.sort_by_key(|(cmd, _)| *cmd != Cmd::Divider);
         }
         right = width - p(7);
         let narrow = width < p(630);

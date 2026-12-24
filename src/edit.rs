@@ -1,5 +1,7 @@
 //! The handful of Rich Edit 4.1 messages that are not projected by windows-sys.
 //! Layouts follow richedit.h (four-byte packing, including on x64).
+mod ole;
+mod style;
 use crate::{
     document::{wide, MAX_BYTES},
     font::Font,
@@ -49,7 +51,7 @@ pub const EN_SELCHANGE: u32 = 1794;
 const ENM_CHANGE: u32 = 1;
 const ENM_SCROLL: u32 = 4;
 const ENM_SELCHANGE: u32 = 524288;
-const TM_PLAINTEXT: usize = 1;
+const TM_RICHTEXT: usize = 2;
 const TM_MULTILEVELUNDO: usize = 8;
 const TM_MULTICODEPAGE: usize = 32;
 const SF_TEXT: usize = 1;
@@ -200,6 +202,7 @@ unsafe extern "system" fn read_stream(
 impl Edit {
     pub fn create(parent: HWND, preview: bool) -> io::Result<Self> {
         let style = WS_CHILD
+            | WS_CLIPSIBLINGS
             | WS_TABSTOP
             | WS_VSCROLL
             | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | ES_NOHIDESEL) as u32
@@ -225,12 +228,13 @@ impl Edit {
         }
         let control = Self(hwnd);
         if preview {
+            ole::install(control);
             control.send(EM_SETUNDOLIMIT, 0, 0);
             control.send(EM_SETREADONLY, 1, 0);
         } else {
             if control.send(
                 EM_SETTEXTMODE,
-                TM_PLAINTEXT | TM_MULTILEVELUNDO | TM_MULTICODEPAGE,
+                TM_RICHTEXT | TM_MULTILEVELUNDO | TM_MULTICODEPAGE,
                 0,
             ) != 0
             {
@@ -325,28 +329,26 @@ impl Edit {
         }
         self.send(EM_SETBKGNDCOLOR, 0, paper as isize);
         if let Some(font) = font {
-            let cf = CharFormat {
-                size: size_of::<CharFormat>() as u32,
-                mask: CFM_COLOR | CFM_SIZE | CFM_FACE | CFM_CHARSET | CFM_BOLD | CFM_ITALIC,
-                effects: font.style.bold() as u32 | ((font.style.italic() as u32) << 1),
-                height: font.size as i32 * 20,
-                face: font.face,
-                charset: windows_sys::Win32::Graphics::Gdi::DEFAULT_CHARSET,
-                foreground: ink,
-                ..Default::default()
-            };
-            self.send(EM_SETCHARFORMAT, 0, (&cf as *const CharFormat) as isize);
+            let _ = self.style(font, ink, ink, None);
             self.set_modified(was_modified);
         }
     }
     #[cfg(test)]
     pub fn font_for_test(self) -> (String, i32, u32) {
+        self.test_font(false)
+    }
+    #[cfg(test)]
+    pub fn test_font(self, selection: bool) -> (String, i32, u32) {
         const EM_GETCHARFORMAT: u32 = WM_USER + 58;
         let mut cf = CharFormat {
             size: size_of::<CharFormat>() as u32,
             ..Default::default()
         };
-        self.send(EM_GETCHARFORMAT, 0, (&mut cf as *mut CharFormat) as isize);
+        self.send(
+            EM_GETCHARFORMAT,
+            usize::from(selection),
+            (&mut cf as *mut CharFormat) as isize,
+        );
         let end = cf
             .face
             .iter()
@@ -501,6 +503,18 @@ impl Edit {
     pub fn select(self, start: i32, end: i32) {
         let range = Range { start, end };
         self.send(EM_EXSETSEL, 0, (&range as *const Range) as isize);
+    }
+    pub fn paste_text(self) {
+        // EM_PASTESPECIAL, CF_UNICODETEXT. Never accept embedded objects or RTF in source.
+        self.send(WM_USER + 64, 13, 0);
+    }
+    pub fn char_at(self, pt: windows_sys::Win32::Foundation::POINT) -> i32 {
+        self.send(WM_USER + 39, 0, (&pt as *const _) as isize) as i32
+    }
+    pub fn point(self, cp: i32) -> windows_sys::Win32::Foundation::POINT {
+        let mut pt = windows_sys::Win32::Foundation::POINT::default();
+        self.send(WM_USER + 38, (&mut pt as *mut _) as usize, cp as isize);
+        pt
     }
     pub fn replace(self, text: &str) {
         self.command(EM_STOPGROUPTYPING);
