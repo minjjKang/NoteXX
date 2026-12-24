@@ -907,6 +907,10 @@ impl App {
         if pro && msg.hwnd == w.source().0 && f.columns.borrow().count() > 0 {
             match key {
                 VK_ESCAPE => {
+                    if f.columns.borrow().preediting() {
+                        w.source().finish_column_ime(false);
+                        return true;
+                    }
                     f.columns.borrow_mut().escape(w.source());
                     event::queue(hwnd, Event::Cursor);
                     return true;

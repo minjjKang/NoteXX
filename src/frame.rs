@@ -439,20 +439,37 @@ impl Frame {
         // Rich Edit sends synchronous notifications while updating the primary
         // selection. Only the outer message owns the rows.
         let mut columns = self.columns.try_borrow_mut().ok()?;
+        if columns.should_finish_ime(msg, wp) {
+            drop(columns);
+            ed.finish_column_ime(true);
+            columns = self.columns.try_borrow_mut().ok()?;
+        }
         let before = columns.count();
         if before > 0 {
             match msg {
                 WM_PAINT if wp == 0 => {
-                    let dark = self.screen.try_borrow().is_ok_and(|d| d.dark);
-                    columns.paint(ed, dark);
+                    let (dark, font) = self
+                        .screen
+                        .try_borrow()
+                        .map(|d| (d.dark, d.settings.font))
+                        .unwrap_or_default();
+                    columns.paint(ed, dark, font);
                     return Some(0);
                 }
                 WM_ERASEBKGND => return Some(1),
-                WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION => {
-                    // Allow the default composition window to deliver committed
-                    // text via WM_IME_CHAR, possibly during this very call.
+                WM_UNDO | EM_UNDO | edit::EM_REDO => {
+                    return Some(columns.history_command(ed, msg, wp, lp));
+                }
+                WM_IME_SETCONTEXT => {
+                    // We draw the composition inline. Leave candidate UI to the IME.
+                    use windows_sys::Win32::UI::Input::Ime::ISC_SHOWUICOMPOSITIONWINDOW;
                     drop(columns);
-                    return Some(DefWindowProcW(ed.0, msg, wp, lp));
+                    return Some(DefSubclassProc(
+                        ed.0,
+                        msg,
+                        wp,
+                        lp & !(ISC_SHOWUICOMPOSITIONWINDOW as isize),
+                    ));
                 }
                 _ => (),
             }

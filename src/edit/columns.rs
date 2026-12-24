@@ -1,8 +1,10 @@
 //! Rectangular selections in the Pro source editor. Keep the native selection
 //! on the active row for commands, but paint all rows together.
 mod clipboard;
+mod ime;
 
 use super::*;
+use std::collections::VecDeque;
 use windows::{
     core::BSTR,
     Win32::UI::Controls::RichEdit::{tomAllowOffClient, tomClientCoord, tomConstants},
@@ -17,6 +19,16 @@ const EM_HIDESELECTION: u32 = WM_USER + 63;
 // This timer shares the Rich Edit HWND with the control's internal timers.
 const BLINK_TIMER: usize = 0x4e585843;
 
+// Rich Edit owns the text history. Remember only the selection that belongs
+// to each native replacement while this multi-cursor session is active.
+struct Step {
+    before: Vec<Range>,
+    after: Vec<Range>,
+    upward: bool,
+    leftward: bool,
+    edges: Option<(i32, i32)>,
+}
+
 #[derive(Default)]
 pub struct Columns {
     rows: Vec<Range>,
@@ -28,6 +40,9 @@ pub struct Columns {
     high_surrogate: Option<u16>,
     blink_off: bool,
     caret_rects: Vec<RECT>,
+    preedit: Vec<u16>,
+    history: VecDeque<Step>,
+    position: usize,
 }
 
 impl Edit {
@@ -132,7 +147,11 @@ impl Columns {
         self.blink_off = false;
         unsafe {
             let interval = GetCaretBlinkTime();
-            if GetFocus() == ed.0 && self.drag.is_none() && !matches!(interval, 0 | u32::MAX) {
+            if GetFocus() == ed.0
+                && self.drag.is_none()
+                && self.preedit.is_empty()
+                && !matches!(interval, 0 | u32::MAX)
+            {
                 SetTimer(ed.0, BLINK_TIMER, interval, None);
             } else {
                 KillTimer(ed.0, BLINK_TIMER);
@@ -285,6 +304,47 @@ impl Columns {
         self.replace(ed, &self.rows.clone(), text)
     }
 
+    pub unsafe fn history_command(&mut self, ed: Edit, msg: u32, wp: usize, lp: isize) -> isize {
+        let redo = msg == EM_REDO;
+        let step = if redo {
+            self.history.get(self.position)
+        } else {
+            self.position
+                .checked_sub(1)
+                .and_then(|i| self.history.get(i))
+        };
+        let Some(step) = step else {
+            // Crossing the boundary into edits made outside column mode.
+            if ed.command(if redo { EM_CANREDO } else { EM_CANUNDO }) {
+                self.clear(ed);
+            }
+            return DefSubclassProc(ed.0, msg, wp, lp);
+        };
+        let doc = ed.text_document().filter(|d| d.Freeze().is_ok());
+        let result = DefSubclassProc(ed.0, msg, wp, lp);
+        if result != 0 {
+            if redo {
+                self.position += 1;
+            } else {
+                self.position -= 1;
+            }
+            self.rows
+                .clone_from(if redo { &step.after } else { &step.before });
+            self.upward = step.upward;
+            self.leftward = !redo && step.leftward;
+            self.edges = if redo { None } else { step.edges };
+            let primary = self.primary();
+            ed.select(primary.start, primary.end);
+            ed.send(EM_HIDESELECTION, 1, 0);
+        }
+        if let Some(doc) = doc {
+            let _ = doc.Unfreeze();
+        }
+        ed.command(EM_SCROLLCARET);
+        self.restart_carets(ed);
+        result
+    }
+
     // Use one undoable replacement from the first edit through the last.
     // Preserve the gaps verbatim, including line breaks and unselected text.
     fn replace(&mut self, ed: Edit, rows: &[Range], text: &str) -> bool {
@@ -330,7 +390,23 @@ impl Columns {
         if !ed.update_columns(primary, change) {
             return false;
         }
-        self.rows = carets;
+        let before = std::mem::replace(&mut self.rows, carets);
+        if change.is_some() {
+            self.history.truncate(self.position);
+            self.history.push_back(Step {
+                before,
+                after: self.rows.clone(),
+                upward: self.upward,
+                leftward: self.leftward,
+                edges: self.edges,
+            });
+            // Bound memory independently of the native limit for very tall selections.
+            let mut rows: usize = self.history.iter().map(|step| step.before.len()).sum();
+            while self.history.len() > UNDO_LIMIT || (rows > 1_000_000 && self.history.len() > 1) {
+                rows -= self.history.pop_front().unwrap().before.len();
+            }
+            self.position = self.history.len();
+        }
         self.edges = None;
         self.leftward = false;
         ed.command(EM_SCROLLCARET);
@@ -340,10 +416,18 @@ impl Columns {
 
     // Render text, highlights and carets into one bitmap. The display never
     // sees a bare text frame between two multi-cursor frames.
-    pub unsafe fn paint(&mut self, ed: Edit, dark: bool) {
+    pub unsafe fn paint(&mut self, ed: Edit, dark: bool, font: Font) {
         let mut ps = PAINTSTRUCT::default();
         let dest = BeginPaint(ed.0, &mut ps);
-        let r = ps.rcPaint;
+        let mut r = ps.rcPaint;
+        // The inline preview shifts the suffix horizontally. Include the
+        // source pixels even if only part of a line was exposed.
+        if self.preediting() {
+            let mut client = RECT::default();
+            GetClientRect(ed.0, &mut client);
+            r.left = client.left;
+            r.right = client.right;
+        }
         if !dest.is_null() && r.left < r.right && r.top < r.bottom {
             let mut dc = null_mut();
             let buffer = BeginBufferedPaint(dest, &r, BPBF_COMPATIBLEBITMAP, null(), &mut dc);
@@ -351,7 +435,7 @@ impl Columns {
                 dc = dest;
             }
             ed.send(WM_PRINTCLIENT, dc as usize, PRF_CLIENT as isize);
-            self.paint_rows(ed, dc, dark);
+            self.paint_rows(ed, dc, dark, font);
             if buffer != 0 {
                 EndBufferedPaint(buffer, 1);
             }
@@ -359,7 +443,7 @@ impl Columns {
         EndPaint(ed.0, &ps);
     }
 
-    unsafe fn paint_rows(&mut self, ed: Edit, dc: HDC, dark: bool) {
+    unsafe fn paint_rows(&mut self, ed: Edit, dc: HDC, dark: bool, font: Font) {
         let Some(doc) = ed.text_document() else {
             return;
         };
@@ -369,7 +453,7 @@ impl Columns {
         IntersectClipRect(dc, rect.left, rect.top, rect.right, rect.bottom);
         let brush = GetStockObject(DC_BRUSH);
         SelectObject(dc, brush);
-        let ink = crate::paint::Palette::new(dark).ink;
+        let palette = crate::paint::Palette::new(dark);
         let mut width = 1u32;
         SystemParametersInfoW(SPI_GETCARETWIDTH, 0, (&mut width as *mut u32).cast(), 0);
         let focused = GetFocus() == ed.0;
@@ -396,10 +480,20 @@ impl Columns {
             if height <= 0 {
                 continue;
             }
-            let mut active = a.x;
-            if r.start != r.end {
-                let b = ed.point(r.end);
-                let right = if b.y == a.y { b.x } else { rect.right };
+            // Exclude the extra paragraph leading from the insertion bar.
+            let h = (height * 20 + LINE_SPACING / 2) / LINE_SPACING;
+            let b = if r.start == r.end { a } else { ed.point(r.end) };
+            let right = if b.y == a.y { b.x } else { rect.right };
+            let mut active = if self.leftward { a.x } else { right };
+            if !self.preedit.is_empty() {
+                let row = RECT {
+                    left: a.x,
+                    top: a.y,
+                    right: rect.right,
+                    bottom,
+                };
+                active = ime::draw(dc, &self.preedit, row, right, h, font, palette);
+            } else if r.start != r.end {
                 SetDCBrushColor(dc, if dark { 0x00904408 } else { 0x00113564 });
                 PatBlt(
                     dc,
@@ -409,13 +503,8 @@ impl Columns {
                     height,
                     PATINVERT,
                 );
-                if !self.leftward {
-                    active = right;
-                }
             }
             if focused {
-                // Exclude the extra paragraph leading from the insertion bar.
-                let h = (height * 20 + LINE_SPACING / 2) / LINE_SPACING;
                 let caret = RECT {
                     left: active,
                     top: a.y,
@@ -424,7 +513,7 @@ impl Columns {
                 };
                 self.caret_rects.push(caret);
                 if !self.blink_off {
-                    SetDCBrushColor(dc, ink);
+                    SetDCBrushColor(dc, palette.ink);
                     FillRect(dc, &caret, brush);
                 }
             }
@@ -479,12 +568,23 @@ impl Columns {
         }
         let success = match msg {
             WM_TIMER if wp == BLINK_TIMER => {
-                if self.drag.is_none() && GetFocus() == ed.0 {
+                if self.drag.is_none() && self.preedit.is_empty() && GetFocus() == ed.0 {
                     self.blink_off = !self.blink_off;
                     for rect in &self.caret_rects {
                         InvalidateRect(ed.0, rect, 0);
                     }
                 }
+                true
+            }
+            WM_IME_STARTCOMPOSITION => {
+                self.preedit.clear();
+                self.position_ime(ed);
+                true
+            }
+            WM_IME_COMPOSITION => self.composition(ed, wp, lp as u32),
+            WM_IME_ENDCOMPOSITION => {
+                self.preedit.clear();
+                self.restart_carets(ed);
                 true
             }
             WM_SETFOCUS | WM_KILLFOCUS | WM_SETREDRAW if msg != WM_SETREDRAW || wp != 0 => {
@@ -507,8 +607,7 @@ impl Columns {
                 // any other highlighted row must keep the whole selection.
                 true
             }
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_UNDO | EM_UNDO | EM_REDO | WM_SETTEXT
-            | EM_REPLACESEL | EM_SETSEL => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_SETTEXT | EM_REPLACESEL | EM_SETSEL => {
                 self.clear(ed);
                 return None;
             }
@@ -551,6 +650,7 @@ impl Columns {
                     .is_some_and(|s| self.type_text(ed, &s)),
                 u @ (9 | 13 | 32..=0xffff) => {
                     self.high_surrogate = None;
+                    self.preedit.clear();
                     self.type_text(ed, &String::from_utf16_lossy(&[u]))
                 }
                 _ => return None,
@@ -624,9 +724,16 @@ mod tests {
         assert_eq!(w.frame.columns.borrow().count(), 3);
         w.edit_command(Cmd::Undo).unwrap();
         assert_eq!(ed.text().unwrap(), original);
-        assert_eq!(w.frame.columns.borrow().count(), 0);
+        assert_eq!(
+            w.frame.columns.borrow().copy_text(ed).unwrap(),
+            "bc\r\nhi\r\nno"
+        );
+        assert_eq!(ed.selection(), Range { start: 1, end: 3 });
         w.edit_command(Cmd::Redo).unwrap();
         assert_eq!(ed.text().unwrap(), "a한def\rg한jkl\rm한pqr");
+        assert_eq!(w.frame.columns.borrow().count(), 3);
+        ed.send(WM_CHAR, '글' as usize, 1);
+        assert_eq!(ed.text().unwrap(), "a한글def\rg한글jkl\rm한글pqr");
     }
 
     #[test]

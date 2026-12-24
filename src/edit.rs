@@ -40,6 +40,7 @@ const EM_SETPARAFORMAT: u32 = 1095;
 const EM_SETTARGETDEVICE: u32 = 1096;
 const EM_STREAMIN: u32 = 1097;
 const EM_SETUNDOLIMIT: u32 = 1106;
+const UNDO_LIMIT: usize = 256;
 pub const EM_REDO: u32 = 1108;
 pub const EM_CANREDO: u32 = 1109;
 const EM_STOPGROUPTYPING: u32 = 1112;
@@ -253,7 +254,7 @@ impl Edit {
                     "일반 텍스트 편집기를 초기화할 수 없습니다.",
                 ));
             }
-            control.send(EM_SETUNDOLIMIT, 256, 0);
+            control.send(EM_SETUNDOLIMIT, UNDO_LIMIT, 0);
         }
         // Keep a single logical face when the input language changes. The
         // system still supplies missing glyphs (e.g. Hangul in Consolas).
