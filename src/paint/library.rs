@@ -25,7 +25,11 @@ pub fn draw_row(item: &DRAWITEMSTRUCT, ui: &PaintState<'_>, book: bool) {
     let bounds = Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top);
     canvas.rect(bounds, if book { c.base } else { c.paper });
     let area = bounds.inset(p(7), p(2));
-    let target = book && ui.tab_target == Some(TabTarget::Book(item.itemID as usize));
+    let target = if book {
+        ui.tab_target == Some(TabTarget::Book(item.itemID as usize))
+    } else {
+        ui.dragging_note == Some(item.itemID as usize)
+    };
     if target {
         canvas.round(area, 6, c.accent);
         canvas.round(area.inset(p(2), p(2)), 5, c.soft);
@@ -227,7 +231,7 @@ impl Canvas<'_> {
                 } else {
                     ("\u{e73e}", "저장됨", c.dim)
                 };
-                let area = Rect::new(head.right() - p(159), head.y, p(110), head.h);
+                let area = Rect::new(head.right() - p(124), head.y, p(110), head.h);
                 self.icon(
                     Rect::new(area.x + p(9), area.y, p(27), area.h),
                     glyph,
@@ -325,7 +329,7 @@ impl Canvas<'_> {
             }
             Cmd::Library(Lib::Filter) => self.icon(r, "\u{e721}", c.ink),
             Cmd::Library(Lib::ClearFilter) => self.center(r, "\u{e8bb}", f.caption, c.dim),
-            Cmd::Show(Menu::Book | Menu::Note) => self.icon(r, "\u{e712}", c.ink),
+            Cmd::Show(Menu::Book) => self.icon(r, "\u{e712}", c.ink),
             Cmd::Show(Menu::Books | Menu::Notes) => {
                 let Some(view) = &ui.display.pro else { return };
                 let (glyph, label) = if cmd == Cmd::Show(Menu::Books) {

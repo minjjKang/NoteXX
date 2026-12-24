@@ -154,6 +154,7 @@ pub struct PaintState<'a> {
     pub hover: Option<Cmd>,
     pub pressed: Option<Cmd>,
     pub dragging: bool,
+    pub dragging_note: Option<usize>,
     pub tab_target: Option<TabTarget>,
     pub focus: Option<Cmd>,
     pub maximized: bool,
@@ -276,6 +277,41 @@ impl Canvas<'_> {
         }
     }
     fn center(&self, r: Rect, s: &str, font: HFONT, color: u32) {
+        // The Pro toolbar mixes text, punctuation and Fluent icons. Center the
+        // visible glyph instead of each font's differently sized line box.
+        if self.ui.display.pro.is_some() && self.ui.layout.toolbar.hit(r.mid_x(), r.mid_y()) {
+            let mut units = s.encode_utf16();
+            if let (Some(ch), None) = (units.next(), units.next()) {
+                let mut metrics = GLYPHMETRICS::default();
+                let mut text = TEXTMETRICW::default();
+                let mut matrix = MAT2::default();
+                matrix.eM11.value = 1;
+                matrix.eM22.value = 1;
+                unsafe {
+                    SelectObject(self.dc, font);
+                    if GetGlyphOutlineW(
+                        self.dc,
+                        ch.into(),
+                        GGO_METRICS,
+                        &mut metrics,
+                        0,
+                        null_mut(),
+                        &matrix,
+                    ) != GDI_ERROR as u32
+                        && GetTextMetricsW(self.dc, &mut text) != 0
+                    {
+                        let x =
+                            r.mid_x() - metrics.gmBlackBoxX as i32 / 2 - metrics.gmptGlyphOrigin.x;
+                        let y = r.mid_y() - metrics.gmBlackBoxY as i32 / 2
+                            + metrics.gmptGlyphOrigin.y
+                            - text.tmAscent;
+                        SetTextColor(self.dc, color);
+                        TextOutW(self.dc, x, y, &ch, 1);
+                        return;
+                    }
+                }
+            }
+        }
         self.text(r, s, font, color, DT_CENTER);
     }
     fn icon(&self, r: Rect, s: &str, color: u32) {
@@ -376,9 +412,14 @@ impl Canvas<'_> {
                     _ => None,
                 });
                 if let Some(book) = destination {
+                    let action = if ui.dragging_note.is_some() {
+                        "노트 이동"
+                    } else {
+                        "새 노트로 이동"
+                    };
                     self.text(
                         left,
-                        &format!("새 노트로 이동  ·  {book}"),
+                        &format!("{action}  ·  {book}"),
                         f.medium,
                         c.accent,
                         DT_LEFT,
@@ -677,7 +718,7 @@ impl Canvas<'_> {
 
     fn button(&self, cmd: Cmd, r: Rect) {
         let ui = self.ui;
-        let (l, d, f, c, p) = (ui.layout, ui.display, ui.fonts, self.colors, |i| self.px(i));
+        let (d, f, c, p) = (ui.display, ui.fonts, self.colors, |i| self.px(i));
         let pressed = ui.pressed == Some(cmd);
         let hot = ui.hover == Some(cmd);
         let bg = if pressed { c.pressed } else { c.hover };
@@ -771,7 +812,7 @@ impl Canvas<'_> {
             Cmd::NewWindow
             | Cmd::OpenPro
             | Cmd::Library(_)
-            | Cmd::Show(Menu::Book | Menu::Note | Menu::Books | Menu::Notes) => {
+            | Cmd::Show(Menu::Book | Menu::Books | Menu::Notes) => {
                 self.library_button(cmd, r, hot, pressed)
             }
             Cmd::Back => self.icon(r, "\u{e72b}", ink),
@@ -844,7 +885,7 @@ impl Canvas<'_> {
                 Mark::Italic => self.center(r, "I", f.italic, ink),
                 Mark::Strike => self.center(r, "S", f.strike, ink),
                 Mark::Link => self.icon(r, "\u{e71b}", ink),
-                Mark::Quote => self.center(Rect::new(r.x, r.y + p(4), r.w, r.h), "“", f.title, ink),
+                Mark::Quote => self.center(r, "“", f.title, ink),
                 Mark::Task => self.icon(r, "\u{e73a}", ink),
                 Mark::Code => self.icon(r, "\u{e943}", ink),
                 _ => (),
@@ -858,40 +899,25 @@ impl Canvas<'_> {
                 } else {
                     ink = c.dim;
                 }
-                let (glyph, label) = match mode {
-                    View::Write => ("\u{e70f}", "편집"),
-                    View::Styled => ("\u{e8d2}", "편집 미리 보기"),
-                    View::Split => ("", "분할"),
-                    View::Preview => ("\u{e890}", "미리 보기"),
-                };
-                let cell = if l.labeled {
-                    Rect::new(r.x + p(7), r.y, p(21), r.h)
-                } else {
-                    r
-                };
-                if mode == View::Split {
-                    let box_ = Rect::new(cell.mid_x() - p(8), cell.mid_y() - p(6), p(16), p(13));
-                    let thick = p(1);
-                    let inner = if active {
-                        c.selected
-                    } else if hot {
-                        bg
-                    } else {
-                        c.switch
-                    };
-                    self.round(box_, 2, ink);
-                    self.round(box_.inset(thick, thick), 1, inner);
-                    self.rect(Rect::new(box_.mid_x(), box_.y, thick, box_.h), ink);
-                } else {
-                    self.icon(cell, glyph, ink);
-                }
-                if l.labeled {
-                    self.center(
-                        Rect::new(r.x + p(26), r.y, r.w - p(31), r.h),
-                        label,
-                        if active { f.medium } else { f.text },
-                        ink,
-                    );
+                match mode {
+                    View::Write => self.icon(r, "\u{e70f}", ink),
+                    View::Styled => self.icon(r, "\u{e8d2}", ink),
+                    View::Preview => self.icon(r, "\u{e890}", ink),
+                    View::Split => {
+                        let box_ =
+                            Rect::new(r.mid_x() - p(16) / 2, r.mid_y() - p(13) / 2, p(16), p(13));
+                        let thick = p(1);
+                        let inner = if active {
+                            c.selected
+                        } else if hot {
+                            bg
+                        } else {
+                            c.switch
+                        };
+                        self.round(box_, 2, ink);
+                        self.round(box_.inset(thick, thick), 1, inner);
+                        self.rect(Rect::new(box_.mid_x(), box_.y, thick, box_.h), ink);
+                    }
                 }
             }
             Cmd::Show(menu @ (Menu::Encoding | Menu::Zoom | Menu::Eol)) => {

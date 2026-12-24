@@ -38,6 +38,9 @@ impl Sidebar {
         if books.is_null() || notes.is_null() || filter.is_null() || title.is_null() {
             return Err(io::Error::last_os_error());
         }
+        if SetWindowSubclass(notes, Some(notes_proc), 1, owner as usize) == 0 {
+            return Err(io::Error::last_os_error());
+        }
         SendMessageW(title, EM_SETLIMITTEXT, 240, 0);
         SetWindowSubclass(title, Some(field_proc), 1, owner as usize);
         SendMessageW(filter, EM_SETLIMITTEXT, 240, 0);
@@ -162,4 +165,36 @@ impl Sidebar {
             );
         }
     }
+}
+
+// Capture on the frame before the native list can start changing selection
+// as the pointer crosses other rows. Leave keyboard and scrollbar input native.
+unsafe extern "system" fn notes_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: usize,
+    lp: isize,
+    id: usize,
+    parent: usize,
+) -> isize {
+    if msg == WM_LBUTTONDOWN {
+        let owner = parent as HWND;
+        let mut pt = coords(lp);
+        ClientToScreen(hwnd, &mut pt);
+        if let Some(index) = Sidebar::row_at(hwnd, pt) {
+            let frame = FRAMES.with(|frames| frames.borrow().get(&owner).cloned());
+            if let Some(frame) = frame {
+                ScreenToClient(owner, &mut pt);
+                SetFocus(hwnd);
+                SetCapture(owner);
+                if GetCapture() == owner {
+                    frame.start_note_drag(index, pt);
+                    return 0;
+                }
+            }
+        }
+    } else if msg == WM_NCDESTROY {
+        RemoveWindowSubclass(hwnd, Some(notes_proc), id);
+    }
+    DefSubclassProc(hwnd, msg, wp, lp)
 }

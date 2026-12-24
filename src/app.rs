@@ -437,6 +437,14 @@ impl App {
                 }
                 self.update_dirty(mode);
             }
+            Event::DropNote {
+                row,
+                book,
+                revision,
+            } if mode == Mode::Pro => {
+                self.windows[i].drop_note(row, book, revision)?;
+                self.update_dirty(mode);
+            }
             Event::Content(child) => {
                 window.content_changed(child);
                 self.update_dirty(mode);
@@ -891,7 +899,7 @@ impl App {
             return false;
         }
         let key = msg.wParam as u16;
-        if key == VK_ESCAPE && f.cancel_tab_drag() {
+        if key == VK_ESCAPE && f.cancel_drag() {
             return true;
         }
         let field = f.is_field(msg.hwnd);

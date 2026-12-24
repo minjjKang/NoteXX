@@ -21,8 +21,14 @@ pub(super) unsafe extern "system" fn host_proc(
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct TabDrag {
-    editor: HWND,
+enum Source {
+    Tab(HWND),
+    Note { row: usize, revision: u64 },
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Drag {
+    source: Source,
     origin: POINT,
     active: bool,
     target: Option<(HWND, TabTarget)>,
@@ -70,8 +76,8 @@ impl Frame {
         let editor = self.screen.borrow().tabs[index].editor;
         // Settings has a tab face but no document editor.
         if !editor.is_null() && unsafe { GetCapture() } == self.hwnd {
-            self.tab_drag.set(Some(TabDrag {
-                editor,
+            self.drag.set(Some(Drag {
+                source: Source::Tab(editor),
                 origin,
                 active: false,
                 target: None,
@@ -79,8 +85,27 @@ impl Frame {
         }
     }
 
+    pub(super) fn start_note_drag(&self, row: usize, origin: POINT) {
+        let revision = self.screen.borrow().pro.as_ref().unwrap().revision;
+        self.drag.set(Some(Drag {
+            source: Source::Note { row, revision },
+            origin,
+            active: false,
+            target: None,
+        }));
+    }
+
+    pub(super) fn dragging_note(&self) -> Option<usize> {
+        match self.drag.get().filter(|drag| drag.active)?.source {
+            Source::Note { row, .. } => Some(row),
+            Source::Tab(_) => None,
+        }
+    }
+
     pub(super) fn dragging_tab(&self) -> bool {
-        self.tab_drag.get().is_some_and(|drag| drag.active)
+        self.drag
+            .get()
+            .is_some_and(|drag| drag.active && matches!(drag.source, Source::Tab(_)))
     }
 
     fn redraw_pro_button(&self) {
@@ -89,11 +114,11 @@ impl Frame {
         }
     }
 
-    pub fn cancel_tab_drag(&self) -> bool {
-        if self.tab_drag.get().is_none() {
+    pub fn cancel_drag(&self) -> bool {
+        if self.drag.get().is_none() {
             return false;
         }
-        self.end_tab_drag(false);
+        self.end_drag(false);
         self.pressed.set(None);
         unsafe {
             if GetCapture() == self.hwnd {
@@ -103,42 +128,77 @@ impl Frame {
         true
     }
 
-    pub(super) fn end_tab_drag(&self, commit: bool) {
-        let Some(drag) = self.tab_drag.take().filter(|drag| drag.active) else {
+    pub(super) fn end_drag(&self, commit: bool) {
+        let Some(drag) = self.drag.take() else {
             return;
         };
+        if !drag.active {
+            if let Source::Note { row, revision } = drag.source {
+                if commit
+                    && self
+                        .screen
+                        .borrow()
+                        .pro
+                        .as_ref()
+                        .is_some_and(|v| v.revision == revision)
+                {
+                    invoke(self.hwnd, Cmd::Library(LibraryCmd::Note(row)));
+                }
+            }
+            return;
+        }
         unsafe {
-            KillTimer(self.hwnd, TAB_SCROLL_TIMER);
+            KillTimer(self.hwnd, DRAG_SCROLL_TIMER);
             SendMessageW(self.tips, TTM_ACTIVATE, 1, 0);
             SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
         }
-        self.titlebar();
-        self.redraw_pro_button();
+        self.redraw_source(drag.source);
         if let Some((window, target)) = drag.target {
             if let Some(dest) = frame_for(window) {
                 dest.mark_target(None);
                 if commit {
-                    queue(
-                        self.hwnd,
-                        Event::DropTab {
-                            editor: drag.editor,
-                            window,
-                            target,
-                        },
-                    );
+                    match (drag.source, target) {
+                        (Source::Tab(editor), _) => queue(
+                            self.hwnd,
+                            Event::DropTab {
+                                editor,
+                                window,
+                                target,
+                            },
+                        ),
+                        (Source::Note { row, revision }, TabTarget::Book(book)) => queue(
+                            self.hwnd,
+                            Event::DropNote {
+                                row,
+                                book,
+                                revision,
+                            },
+                        ),
+                        _ => (),
+                    }
                 }
             }
         }
     }
 
-    pub(super) unsafe fn scroll_tab_drag(&self) {
-        let mut pt = POINT::default();
-        if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.hwnd, &mut pt) != 0 {
-            self.track_tab_drag(pt, true);
+    fn redraw_source(&self, source: Source) {
+        match source {
+            Source::Tab(_) => {
+                self.titlebar();
+                self.redraw_pro_button();
+            }
+            Source::Note { row, .. } => self.sidebar.as_ref().unwrap().redraw_note(row),
         }
     }
 
-    pub(super) unsafe fn track_tab_drag(&self, pt: POINT, scroll: bool) -> bool {
+    pub(super) unsafe fn scroll_drag(&self) {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.hwnd, &mut pt) != 0 {
+            self.track_drag(pt, true);
+        }
+    }
+
+    pub(super) unsafe fn track_drag(&self, pt: POINT, scroll: bool) -> bool {
         // Mouse capture routes even other windows' coordinates to this frame.
         self.drag_over(pt, scroll, |screen| WindowFromPoint(screen))
     }
@@ -149,7 +209,7 @@ impl Frame {
         scroll: bool,
         window_at: impl FnOnce(POINT) -> HWND,
     ) -> bool {
-        let Some(mut drag) = self.tab_drag.get() else {
+        let Some(mut drag) = self.drag.get() else {
             return false;
         };
         if !drag.active {
@@ -161,16 +221,27 @@ impl Frame {
             }
             drag.active = true;
             self.update_hover(None);
-            self.titlebar();
-            self.redraw_pro_button();
+            self.redraw_source(drag.source);
             SendMessageW(self.tips, TTM_ACTIVATE, 0, 0);
-            SetTimer(self.hwnd, TAB_SCROLL_TIMER, 280, None);
+            SetTimer(self.hwnd, DRAG_SCROLL_TIMER, 280, None);
         }
         ClientToScreen(self.hwnd, &mut pt);
         let root = GetAncestor(window_at(pt), GA_ROOT);
         let next = frame_for(root)
             .filter(|dest| dest.visible() && IsWindowEnabled(root) != 0 && IsIconic(root) == 0)
-            .and_then(|dest| dest.target_at(pt, drag.editor, scroll))
+            .and_then(|dest| match drag.source {
+                Source::Tab(editor) => dest.target_at(pt, editor, scroll),
+                Source::Note { row, revision } if root == self.hwnd => {
+                    let target = dest.target_at(pt, null_mut(), scroll)?;
+                    let TabTarget::Book(book) = target else {
+                        return None;
+                    };
+                    let screen = self.screen.borrow();
+                    let view = screen.pro.as_ref()?;
+                    view.can_move(row, book, revision).then_some(target)
+                }
+                _ => None,
+            })
             .map(|target| (root, target));
         if drag.target != next {
             if let Some((old, _)) = drag.target {
@@ -187,7 +258,7 @@ impl Frame {
             }
             drag.target = next;
         }
-        self.tab_drag.set(Some(drag));
+        self.drag.set(Some(drag));
         SetCursor(LoadCursorW(
             null_mut(),
             if next.is_some() { IDC_SIZEALL } else { IDC_NO },
@@ -309,7 +380,7 @@ mod tests {
         // Hit-test the actual children of the test frame behind the covering
         // application. All other drag and coordinate handling stays native.
         pub(crate) unsafe fn drag_over_covered_window(&self, pt: POINT, dest: HWND, commit: bool) {
-            assert!(self.tab_drag.get().unwrap().target.is_none());
+            assert!(self.drag.get().unwrap().target.is_none());
             assert!(self.drag_over(pt, false, |mut screen| {
                 assert_ne!(ScreenToClient(dest, &mut screen), 0);
                 let child = ChildWindowFromPointEx(dest, screen, CWP_SKIPINVISIBLE);
@@ -317,7 +388,7 @@ mod tests {
                 child
             }));
             if commit {
-                self.end_tab_drag(true);
+                self.end_drag(true);
             }
         }
     }

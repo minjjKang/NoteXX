@@ -42,7 +42,7 @@ const PREVIEW_TIMER: usize = 1;
 const NOTICE_TIMER: usize = 2;
 const RESIZE_TIMER: usize = 3;
 const NOTE_TIMER: usize = 4;
-const TAB_SCROLL_TIMER: usize = 5;
+const DRAG_SCROLL_TIMER: usize = 5;
 thread_local! {
     static FRAMES:RefCell<HashMap<HWND,Rc<Frame>>>=RefCell::new(HashMap::new());
 }
@@ -102,7 +102,7 @@ pub struct Frame {
     tools: RefCell<Vec<(Vec<u16>, TTTOOLINFOW)>>,
     hover: Cell<Option<Cmd>>,
     pressed: Cell<Option<Cmd>>,
-    tab_drag: Cell<Option<tabs::TabDrag>>,
+    drag: Cell<Option<tabs::Drag>>,
     tab_target: Cell<Option<TabTarget>>,
     pub focus: Cell<Option<Cmd>>,
 }
@@ -251,7 +251,7 @@ impl Frame {
                 tools: RefCell::default(),
                 hover: Cell::new(None),
                 pressed: Cell::new(None),
-                tab_drag: Cell::new(None),
+                drag: Cell::new(None),
                 tab_target: Cell::new(None),
                 focus: Cell::new(None),
             });
@@ -629,7 +629,7 @@ impl Frame {
         let r = layout
             .button(cmd)
             .or_else(|| match cmd {
-                Cmd::Show(Menu::Move) => layout.button(Cmd::Show(Menu::Note)),
+                Cmd::Show(Menu::Move | Menu::Note) => Some(layout.panes.title_field),
                 Cmd::Show(Menu::Book) => layout.button(Cmd::Show(Menu::Books)),
                 Cmd::Show(Menu::Books) => layout.button(Cmd::Show(Menu::Book)),
                 Cmd::Show(Menu::Notes) => Some(layout.panes.filter),
@@ -777,6 +777,7 @@ impl Frame {
             hover: self.hover.get(),
             pressed: self.pressed.get(),
             dragging: self.dragging_tab(),
+            dragging_note: self.dragging_note(),
             tab_target: self.tab_target.get(),
             focus: self.focus.get(),
             maximized: unsafe { IsZoomed(self.hwnd) != 0 },
@@ -1199,7 +1200,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             return GetStockObject(DC_BRUSH) as isize;
         }
         WM_TIMER => match wp {
-            TAB_SCROLL_TIMER => frame.scroll_tab_drag(),
+            DRAG_SCROLL_TIMER => frame.scroll_drag(),
             904 => {
                 KillTimer(hwnd, 904);
                 queue(hwnd, Event::SaveZoom);
@@ -1229,7 +1230,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             if nonclient {
                 ScreenToClient(hwnd, &mut pt);
             }
-            if frame.track_tab_drag(pt, false) {
+            if frame.track_drag(pt, false) {
                 return 0;
             }
             let mut track = TRACKMOUSEEVENT {
@@ -1325,8 +1326,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             if msg == WM_NCLBUTTONUP {
                 ScreenToClient(hwnd, &mut pt);
             }
-            let dragged = frame.track_tab_drag(pt, false);
-            frame.end_tab_drag(dragged);
+            let dragged = frame.track_drag(pt, false);
+            frame.end_drag(true);
             let hit = frame.layout.borrow().hit(pt.x, pt.y);
             let old = frame.pressed.take();
             if GetCapture() == hwnd {
@@ -1340,12 +1341,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             }
         }
         WM_CAPTURECHANGED => {
-            frame.end_tab_drag(false);
+            frame.end_drag(false);
             if frame.pressed.take().is_some() {
                 frame.invalidate();
             }
         }
-        WM_CANCELMODE | WM_RBUTTONDOWN if frame.cancel_tab_drag() => return 0,
+        WM_CANCELMODE | WM_RBUTTONDOWN if frame.cancel_drag() => return 0,
         WM_MBUTTONUP => {
             let pt = coords(lp);
             if let Some(Cmd::Tab(i) | Cmd::CloseTab(i)) = frame.layout.borrow().hit(pt.x, pt.y) {

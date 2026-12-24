@@ -92,11 +92,21 @@ impl Window {
         {
             let mut d = self.frame.screen.borrow_mut();
             let view = d.pro.as_mut().unwrap();
+            // Committing an inline title on mouse-down repaints the list but
+            // doesn't change which note a row refers to outside search.
+            if books
+                || (notes
+                    && (view.filtering || lib.filtering || view.selected != lib.selected.book))
+            {
+                view.revision = view.revision.wrapping_add(1);
+            }
             if books {
                 view.books = Rc::new(
                     lib.books
                         .iter()
-                        .map(|book| Row {
+                        .enumerate()
+                        .map(|(index, book)| Row {
+                            book: index,
                             name: book.name.clone(),
                             detail: book.notes.len().to_string(),
                         })
@@ -115,6 +125,7 @@ impl Window {
                                 note.date()
                             };
                             Row {
+                                book: pos.book,
                                 name: note.title.clone(),
                                 detail,
                             }
@@ -635,6 +646,25 @@ impl Window {
             .and_then(|s| s.to_str())
             .unwrap_or("새 노트");
         self.copy_into_book(title, &text)
+    }
+
+    pub fn drop_note(&mut self, row: usize, book: usize, revision: u64) -> io::Result<()> {
+        // A refresh or filter change can give the same row to a different note.
+        if self.panel()
+            || !self
+                .frame
+                .screen
+                .borrow()
+                .pro
+                .as_ref()
+                .is_some_and(|v| v.can_move(row, book, revision))
+        {
+            return Ok(());
+        }
+        if self.select_library_item(Lib::Note(row))? {
+            self.change_library(Lib::MoveTo(book))?;
+        }
+        Ok(())
     }
 
     pub(super) fn library_command(&mut self, action: Lib) -> io::Result<()> {
@@ -1251,6 +1281,53 @@ mod tests {
         assert_eq!(w.source().text().unwrap(), "정상 내용");
         assert_eq!(editor_path(&w), other.join("정상.md"));
         assert_eq!(fs::read(broken).unwrap(), b"bad\0file\0");
+    }
+
+    #[test]
+    fn dropping_a_search_result_moves_only_that_note_and_rejects_stale_rows() {
+        let _guard = test_ui();
+        let (_data, mut w) = test_pro();
+        let original = editor_path(&w);
+        let child = w.library.as_ref().unwrap().create_child("보관").unwrap();
+        let source = child.join("회의.md");
+        fs::write(&source, "기록").unwrap();
+        w.library_command(Lib::Refresh).unwrap();
+        let dest = w.library.as_ref().unwrap().selected.book;
+        let revision = |w: &Window| w.frame.screen.borrow().pro.as_ref().unwrap().revision;
+        let stale = revision(&w);
+        w.source().replace("편집 중");
+        unsafe {
+            SetWindowTextW(w.frame.sidebar.as_ref().unwrap().filter, w!("회의"));
+        }
+        w.filter_changed();
+        let current = revision(&w);
+        assert_eq!(w.library.as_ref().unwrap().visible.len(), 1);
+        w.drop_note(0, dest, stale).unwrap();
+        w.drop_note(0, dest + 1, current).unwrap();
+        assert_eq!(editor_path(&w), original);
+        assert!(source.exists());
+        w.drop_note(0, dest, current).unwrap();
+        assert!(!source.exists());
+        assert_eq!(editor_path(&w), original.with_file_name("회의.md"));
+        assert_eq!(w.source().text().unwrap(), "기록");
+        assert_eq!(fs::read_to_string(original).unwrap(), "편집 중");
+    }
+
+    #[test]
+    fn note_drop_never_overwrites_an_existing_note() {
+        let _guard = test_ui();
+        let (_data, mut w) = test_pro();
+        let original = editor_path(&w);
+        let other = w.library.as_ref().unwrap().create_book("보관함").unwrap();
+        let conflict = other.join("첫 노트.md");
+        fs::write(&conflict, "기존").unwrap();
+        w.library_command(Lib::Refresh).unwrap();
+        let view = w.frame.screen.borrow().pro.clone().unwrap();
+        w.source().replace("새 내용");
+        assert!(w.drop_note(0, 1 - view.selected, view.revision).is_err());
+        assert_eq!(editor_path(&w), original);
+        assert_eq!(fs::read_to_string(original).unwrap(), "새 내용");
+        assert_eq!(fs::read_to_string(conflict).unwrap(), "기존");
     }
 
     #[test]

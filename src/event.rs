@@ -28,6 +28,11 @@ pub enum Event {
     FilterChanged,
     CommitTitle,
     LibraryMenu(LibraryCmd, POINT),
+    DropNote {
+        row: usize,
+        book: usize,
+        revision: u64,
+    },
     SystemTheme,
     TaskbarCreated,
     UpdateTick,
