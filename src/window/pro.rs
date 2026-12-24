@@ -823,7 +823,9 @@ impl Window {
                 lib.move_note(to, lib.note_at(lib.selected).unwrap().stem())?
             }
             Lib::TrashNote => {
-                if !dialog::confirm(owner, "휴지통으로 이동", &format!("‘{note}’ 노트를 NoteXX 휴지통으로 옮길까요?\n파일 메뉴에서 휴지통 폴더를 열 수 있습니다."), "이동") {
+                if !self.tabs[0].is_blank()
+                    && !dialog::confirm(owner, "휴지통으로 이동", &format!("‘{note}’ 노트를 NoteXX 휴지통으로 옮길까요?\n파일 메뉴에서 휴지통 폴더를 열 수 있습니다."), "이동")
+                {
                     return Ok(());
                 }
                 check_current()?;
@@ -853,6 +855,23 @@ mod tests {
 
     fn editor_path(w: &Window) -> PathBuf {
         w.tabs[0].path.clone().unwrap()
+    }
+
+    #[test]
+    fn trashing_a_named_note_with_a_blank_body_skips_confirmation() {
+        let _guard = test_ui();
+        let (data, mut w) = test_pro();
+        let path = editor_path(&w);
+        let edit = w.source();
+        edit.replace(" \t\r\r ");
+        w.content_changed(edit.0);
+        let trash = data
+            .0
+            .join("Trash")
+            .join(&w.library.as_ref().unwrap().book().name);
+        w.library_command(Lib::TrashNote).unwrap();
+        assert!(!path.exists());
+        assert!(trash.join(path.file_name().unwrap()).is_file());
     }
 
     #[test]

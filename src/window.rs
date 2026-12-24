@@ -75,6 +75,10 @@ impl Tab {
             })
             || self.edit.modified()
     }
+    fn is_blank(&self) -> bool {
+        self.edit.text().is_ok_and(|text| text.trim().is_empty())
+    }
+
     fn check_baseline(&self, history: bool) {
         let Some(baseline) = &self.baseline else {
             return;
@@ -652,7 +656,8 @@ impl Window {
         Ok(true)
     }
     fn confirm_tab(&mut self, i: usize) -> io::Result<bool> {
-        if !self.tabs[i].dirty() {
+        let tab = &self.tabs[i];
+        if !tab.dirty() || tab.is_blank() {
             return Ok(true);
         }
         self.select(i)?;
@@ -1309,6 +1314,25 @@ pub(crate) mod tests {
         let mut window = Window::new_pro(Settings::default(), 0, &data.0).unwrap();
         window.set_view(View::Write).unwrap();
         (data, window)
+    }
+
+    #[test]
+    fn closing_a_blank_modified_background_tab_keeps_the_active_text() {
+        let _guard = crate::edit::test_ui();
+        let mut w = test_window();
+        w.source().replace("남길 내용");
+        w.blank().unwrap();
+        let edit = w.source();
+        assert!(w.tabs[1].is_blank());
+        edit.replace(" \r임시\t");
+        assert!(!w.tabs[1].is_blank());
+        edit.select(0, edit.len());
+        edit.replace(" \t\r\u{3000}\r");
+        w.select(0).unwrap();
+        edit.set_modified(true);
+        assert!(!w.close_tab(1).unwrap());
+        assert_eq!(w.count(), 1);
+        assert_eq!(w.source().text().unwrap(), "남길 내용");
     }
 
     #[test]
