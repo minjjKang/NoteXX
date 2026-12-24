@@ -45,6 +45,12 @@ thread_local! {
     static FRAMES:RefCell<HashMap<HWND,Rc<Frame>>>=RefCell::new(HashMap::new());
 }
 
+pub fn dark(hwnd: HWND) -> bool {
+    FRAMES
+        .with(|frames| frames.borrow().get(&hwnd).map(|f| f.screen.borrow().dark))
+        .unwrap_or_else(|| Settings::load().theme.dark())
+}
+
 pub fn register() -> io::Result<()> {
     unsafe {
         let init = INITCOMMONCONTROLSEX {
@@ -177,13 +183,15 @@ impl Frame {
                 return Err(error);
             }
             let sidebar = if mode == Mode::Pro {
-                let bar = match Sidebar::create(hwnd, field("모든 노트 제목 검색")) {
-                    Ok(bar) => bar,
-                    Err(e) => {
-                        DestroyWindow(hwnd);
-                        return Err(e);
-                    }
-                };
+                let bar =
+                    match Sidebar::create(hwnd, field("제목 및 본문 검색"), field("제목 없음"))
+                    {
+                        Ok(bar) => bar,
+                        Err(e) => {
+                            DestroyWindow(hwnd);
+                            return Err(e);
+                        }
+                    };
                 bar.resize(&fonts, scale);
                 Some(bar)
             } else {
@@ -268,7 +276,7 @@ impl Frame {
             for h in [self.query, self.replacement, self.tips].into_iter().chain(
                 self.sidebar
                     .iter()
-                    .flat_map(|s| [s.books, s.notes, s.filter]),
+                    .flat_map(|s| [s.books, s.notes, s.filter, s.title]),
             ) {
                 if !h.is_null() {
                     SetWindowTheme(h, theme, null());
@@ -355,7 +363,10 @@ impl Frame {
     pub fn is_field(&self, child: HWND) -> bool {
         child == self.query
             || child == self.replacement
-            || self.sidebar.as_ref().is_some_and(|s| child == s.filter)
+            || self
+                .sidebar
+                .as_ref()
+                .is_some_and(|s| child == s.filter || child == s.title)
     }
     pub fn preview_later(&self) {
         unsafe {
@@ -464,7 +475,15 @@ impl Frame {
             };
             if let Some(sbar) = &self.sidebar {
                 let panes = &layout.panes;
-                place(sbar.books, panes.book_list, false);
+                // Keep stationary list boxes in place, including their Z order.
+                let last = self.layout.borrow().panes.book_list;
+                if last != panes.book_list {
+                    place(sbar.books, panes.book_list, false);
+                    if last.w != panes.book_list.w {
+                        InvalidateRect(sbar.books, null(), 0);
+                    }
+                }
+                place(sbar.title, field(panes.title_field, 10), false);
                 let empty = self
                     .screen
                     .borrow()
@@ -480,6 +499,9 @@ impl Frame {
                     },
                     false,
                 );
+                if self.layout.borrow().panes.note_list.w != panes.note_list.w {
+                    InvalidateRect(sbar.notes, null(), 0);
+                }
                 let mut r = field(panes.filter, 30);
                 if self
                     .screen
@@ -619,6 +641,8 @@ impl Frame {
                             | Cmd::CloseTab(_)
                             | Cmd::Tab(_)
                             | Cmd::Divider
+                            | Cmd::BooksDivider
+                            | Cmd::NotesDivider
                     )
                 }
             })
@@ -675,6 +699,7 @@ impl Frame {
             maximized: unsafe { IsZoomed(self.hwnd) != 0 },
             query: self.query,
             replacement: self.replacement,
+            title_field: self.sidebar.as_ref().map_or(null_mut(), |s| s.title),
             filter: self.sidebar.as_ref().map_or(null_mut(), |s| s.filter),
         };
         draw(&ui);
@@ -860,8 +885,20 @@ unsafe extern "system" fn field_proc(
     SelectObject(dc, frame.fonts.borrow().text);
     SetBkMode(dc, TRANSPARENT as i32);
     SetTextColor(dc, palette.dim);
-    let cue = if frame.sidebar.as_ref().is_some_and(|s| s.filter == hwnd) {
-        w!("모든 노트 제목 검색")
+    let placeholder;
+    let cue = if frame.sidebar.as_ref().is_some_and(|s| s.title == hwnd) {
+        placeholder = wide(
+            frame
+                .screen
+                .borrow()
+                .pro
+                .as_ref()
+                .and_then(|v| v.note.as_deref())
+                .unwrap_or("제목 없음"),
+        );
+        placeholder.as_ptr()
+    } else if frame.sidebar.as_ref().is_some_and(|s| s.filter == hwnd) {
+        w!("제목 및 본문 검색")
     } else if hwnd == frame.query {
         w!("찾을 내용")
     } else {
@@ -1010,6 +1047,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                     _ => (),
                 }
             } else if frame.is_field(child) {
+                if command == EN_KILLFOCUS
+                    && frame.sidebar.as_ref().is_some_and(|s| s.title == child)
+                {
+                    queue(hwnd, Event::CommitTitle);
+                }
                 if command == EN_CHANGE && frame.sidebar.as_ref().is_some_and(|s| s.filter == child)
                 {
                     queue(hwnd, Event::FilterChanged);
@@ -1042,8 +1084,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
-        WM_DRAWITEM if lp != 0 && frame.sidebar.is_some() => {
+        WM_DRAWITEM if lp != 0 => {
             let item = &*(lp as *const DRAWITEMSTRUCT);
+            if item.CtlType == ODT_STATIC {
+                // Layered backdrop for the modal content card.
+                FillRect(item.hDC, &item.rcItem, GetStockObject(BLACK_BRUSH));
+                return 1;
+            }
             if let Some(s) = frame.sidebar.as_ref().filter(|s| s.is_list(item.hwndItem)) {
                 frame.with_paint_state(|ui| paint::draw_row(item, ui, item.hwndItem == s.books));
                 return 1;
@@ -1112,7 +1159,41 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             TrackMouseEvent(&mut track);
             let hit = frame.layout.borrow().hit(pt.x, pt.y);
             frame.update_hover(hit);
-            if frame.pressed.get() == Some(Cmd::Divider) {
+            if let Some(cmd @ (Cmd::BooksDivider | Cmd::NotesDivider)) = frame
+                .pressed
+                .get()
+                .filter(|_| frame.layout.borrow().panes.books.w > 0)
+            {
+                let l = frame.layout.borrow();
+                let scale = frame.scale.get();
+                let bw = l.panes.books.w;
+                let nw = l.panes.notes.w;
+                let limit = (l.area.w - scale.px(380)).max(bw + nw);
+                let widths = if cmd == Cmd::BooksDivider {
+                    [
+                        scale.dip(pt.x.clamp(scale.px(156), limit - nw)),
+                        scale.dip(nw),
+                    ]
+                } else {
+                    [
+                        scale.dip(bw),
+                        scale.dip((pt.x - bw).clamp(scale.px(190), limit - bw)),
+                    ]
+                };
+                drop(l);
+                if frame
+                    .screen
+                    .borrow()
+                    .pro
+                    .as_ref()
+                    .is_some_and(|v| v.widths != widths)
+                {
+                    frame.screen.borrow_mut().pro.as_mut().unwrap().widths = widths;
+                    frame.reflow();
+                    SetTimer(hwnd, RESIZE_TIMER, 140, None);
+                }
+                SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
+            } else if frame.pressed.get() == Some(Cmd::Divider) {
                 let body = frame.layout.borrow().body;
                 let split = ((pt.x - body.x) * 1000 / body.w.max(1)).clamp(250, 750);
                 if frame.screen.borrow().split != split {
@@ -1127,7 +1208,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             }
         }
         WM_MOUSELEAVE | WM_NCMOUSELEAVE => frame.update_hover(None),
-        WM_SETCURSOR if lp as u16 as u32 == HTCLIENT && frame.hover.get() == Some(Cmd::Divider) => {
+        WM_SETCURSOR
+            if lp as u16 as u32 == HTCLIENT && frame.hover.get().is_some_and(Cmd::divider) =>
+        {
             SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
             return 1;
         }
@@ -1165,7 +1248,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             if let (Some(from), Some(to)) = (old, hit) {
                 match (from, to) {
                     (Cmd::Tab(a), Cmd::Tab(b)) if a != b => invoke(hwnd, Cmd::MoveTab(a, b)),
-                    (a, b) if a == b && a != Cmd::Divider => invoke(hwnd, a),
+                    (a, b) if a == b && !a.divider() => invoke(hwnd, a),
                     _ => (),
                 }
             }

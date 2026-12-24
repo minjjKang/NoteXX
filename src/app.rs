@@ -22,12 +22,17 @@ use windows_sys::Win32::{
 };
 
 pub fn run() -> io::Result<()> {
+    if std::env::var_os("NOTEXX_UPDATE_FAILED").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        return Err(io::Error::other(
+            "업데이트하지 못했습니다. NoteXX를 다시 열고 시도해 주세요.",
+        ));
+    }
     let launch = Launch::arguments(std::env::args_os().skip(1));
     let Some(resident) = Resident::acquire(&launch)? else {
         return Ok(());
     };
     let com = unsafe { OleInitialize(null()) };
-    let result = App::start(resident, launch);
+    let result = App::start(resident, launch, com >= 0);
     if com >= 0 {
         unsafe {
             OleUninitialize();
@@ -65,7 +70,7 @@ impl App {
         }
     }
 
-    fn start(mut resident: Resident, launch: Launch) -> io::Result<()> {
+    fn start(mut resident: Resident, launch: Launch, ole_ready: bool) -> io::Result<()> {
         edit::load_library()?;
         frame::register()?;
         let prefs = Settings::load();
@@ -83,6 +88,13 @@ impl App {
             app.light_checkpointed = true;
         } else {
             app.launch(launch)?;
+        }
+        // Only the resident instance registers tasks. Shell policy or an
+        // unavailable Explorer must not prevent opening documents.
+        if ole_ready {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = shell::jump_list::register(&exe);
+            }
         }
         unsafe {
             SetTimer(app.resident.hwnd, 901, 30000, None);
@@ -407,6 +419,7 @@ impl App {
                 self.windows[i].autosave();
                 self.update_dirty(mode);
             }
+            Event::CommitTitle => self.windows[i].commit_title()?,
             Event::FilterChanged => self.windows[i].filter_changed(),
             Event::LibraryMenu(action, pt) if window.mode() == Mode::Pro => {
                 if self.windows[i].select_library_item(action)? {
@@ -611,7 +624,7 @@ impl App {
                 } else {
                     format!("Win + R에서 notexx 연결을 해제할까요?\n\n{}\n\nMSI를 다시 설치하거나 업데이트하면 다시 등록됩니다.",exe.display())
                 };
-                if dialog::confirm(hwnd, &prompt) {
+                if dialog::confirm(hwnd, "NoteXX 연결", &prompt, "적용") {
                     alias::configure_notexx(enable)?;
                 }
                 let active = alias::notexx_active()?;
@@ -631,7 +644,7 @@ impl App {
                 } else {
                     "notepad 연결을 해제하고 이전 실행 설정을 복원할까요?"
                 };
-                if dialog::confirm(hwnd, prompt) {
+                if dialog::confirm(hwnd, "메모장 연결", prompt, "적용") {
                     alias::configure(enable)?;
                 }
                 let on = alias::active()?;
@@ -689,7 +702,7 @@ impl App {
         let last = self.recent();
         if !silent {
             self.show(last);
-            if !dialog::confirm(owner,&format!("NoteXX {version} 업데이트를 설치할까요?\n\n열린 창을 닫고 MSI 패키지를 설치한 뒤 다시 시작합니다. Pro 노트를 저장하고 마지막 Light 창의 탭을 복원합니다. 다른 Light 창의 변경 사항은 저장 여부를 묻습니다.")){return Ok(())}
+            if !dialog::confirm(owner,"NoteXX 업데이트",&format!("NoteXX {version} 업데이트를 설치할까요?\n\n열린 창을 닫고 MSI 패키지를 설치한 뒤 다시 시작합니다. Pro 노트를 저장하고 마지막 Light 창의 탭을 복원합니다. 다른 Light 창의 변경 사항은 저장 여부를 묻습니다."),"설치"){return Ok(())}
         }
         if !self.prepare_exit()? {
             return Ok(());
@@ -883,6 +896,15 @@ impl App {
         if let Some(s) = &f.sidebar {
             if !ctrl && !alt {
                 match key {
+                    VK_ESCAPE if msg.hwnd == s.title => {
+                        w.reset_title();
+                        f.focus_body();
+                        return true;
+                    }
+                    VK_RETURN | VK_TAB if msg.hwnd == s.title => {
+                        f.focus_body();
+                        return true;
+                    }
                     VK_F2 if msg.hwnd == s.books => return send(Cmd::Library(Lib::RenameBook)),
                     VK_F2 => return send(Cmd::Library(Lib::RenameNote)),
                     VK_F5 => return send(Cmd::Library(Lib::Refresh)),

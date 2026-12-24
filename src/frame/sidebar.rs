@@ -7,10 +7,11 @@ pub struct Sidebar {
     pub books: HWND,
     pub notes: HWND,
     pub filter: HWND,
+    pub title: HWND,
 }
 
 impl Sidebar {
-    pub(super) unsafe fn create(owner: HWND, filter: HWND) -> io::Result<Self> {
+    pub(super) unsafe fn create(owner: HWND, filter: HWND, title: HWND) -> io::Result<Self> {
         let list = |name, id| {
             CreateWindowExW(
                 0,
@@ -34,15 +35,18 @@ impl Sidebar {
         };
         let books = list(w!("노트북"), 201);
         let notes = list(w!("노트"), 202);
-        if books.is_null() || notes.is_null() || filter.is_null() {
+        if books.is_null() || notes.is_null() || filter.is_null() || title.is_null() {
             return Err(io::Error::last_os_error());
         }
+        SendMessageW(title, EM_SETLIMITTEXT, 240, 0);
+        SetWindowSubclass(title, Some(field_proc), 1, owner as usize);
         SendMessageW(filter, EM_SETLIMITTEXT, 240, 0);
         SetWindowSubclass(filter, Some(field_proc), 1, owner as usize);
         Ok(Self {
             books,
             notes,
             filter,
+            title,
         })
     }
     pub fn contains(&self, hwnd: HWND) -> bool {
@@ -52,6 +56,7 @@ impl Sidebar {
         hwnd == self.books || hwnd == self.notes
     }
     pub(super) unsafe fn resize(&self, fonts: &Fonts, scale: Scale) {
+        SendMessageW(self.title, WM_SETFONT, fonts.bold as usize, 1);
         SendMessageW(self.filter, WM_SETFONT, fonts.text as usize, 1);
         for (list, height) in [(self.books, 38), (self.notes, 62)] {
             SendMessageW(list, WM_SETFONT, fonts.text as usize, 0);
@@ -78,7 +83,9 @@ impl Sidebar {
                 if reset && visible {
                     SendMessageW(list, WM_SETREDRAW, 1, 0);
                 }
-                InvalidateRect(list, null(), 1);
+                if reset {
+                    InvalidateRect(list, null(), 1);
+                }
             }
         }
         set(self.books, &view.books, Some(view.selected), books);

@@ -76,13 +76,13 @@ pub struct Fonts {
     pub text: HFONT,
     medium: HFONT,
     pub small: HFONT,
-    title: HFONT,
+    pub title: HFONT,
     mark: HFONT,
     pub icon: HFONT,
     tiny: HFONT,
     caption: HFONT,
     pub large: HFONT,
-    bold: HFONT,
+    pub bold: HFONT,
     italic: HFONT,
     strike: HFONT,
 }
@@ -159,6 +159,7 @@ pub struct PaintState<'a> {
     pub query: HWND,
     pub replacement: HWND,
     pub filter: HWND,
+    pub title_field: HWND,
 }
 
 struct Canvas<'a> {
@@ -692,6 +693,8 @@ impl Canvas<'_> {
                     | Cmd::NoteXXAlias
                     | Cmd::FontPage
                     | Cmd::Divider
+                    | Cmd::BooksDivider
+                    | Cmd::NotesDivider
             )
         {
             self.round(r.inset(1, 1), 5, bg);
@@ -924,7 +927,7 @@ impl Canvas<'_> {
                     ink,
                 );
             }
-            Cmd::Divider => {
+            Cmd::Divider | Cmd::BooksDivider | Cmd::NotesDivider => {
                 let line = if hot || pressed { c.accent } else { c.line };
                 self.rect(Rect::new(r.mid_x(), r.y, 1, r.h), line);
                 self.round(

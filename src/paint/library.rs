@@ -36,6 +36,9 @@ pub fn draw_row(item: &DRAWITEMSTRUCT, ui: &PaintState<'_>, book: bool) {
     let ink = if selected { c.accent } else { c.ink };
     let f = ui.fonts;
     if book {
+        let depth = row.name.matches('\\').count() as i32;
+        let indent = (depth * p(16)).min((area.w - p(107)).max(0));
+        let area = Rect::new(area.x + indent, area.y, area.w - indent, area.h);
         canvas.icon(
             Rect::new(area.x + p(6), area.y, p(25), area.h),
             "\u{e82d}",
@@ -44,7 +47,7 @@ pub fn draw_row(item: &DRAWITEMSTRUCT, ui: &PaintState<'_>, book: bool) {
         let count_width = p(11 + 7 * row.detail.len() as i32);
         canvas.text(
             Rect::new(area.x + p(35), area.y, area.w - p(39) - count_width, area.h),
-            &row.name,
+            row.name.rsplit('\\').next().unwrap(),
             if selected { f.medium } else { f.text },
             ink,
             DT_LEFT,
@@ -215,6 +218,16 @@ impl Canvas<'_> {
                 );
             }
         }
+        if view.note.is_some() {
+            let field = panes.title_field;
+            self.round(field, 6, c.field);
+            if unsafe { GetFocus() } == ui.title_field {
+                self.rect(
+                    Rect::new(field.x + p(3), field.bottom() - p(2), field.w - p(6), p(2)),
+                    c.accent,
+                );
+            }
+        }
         self.rect(Rect::new(head.x, head.bottom() - 1, head.w, 1), c.line);
         if view.note.is_none() {
             let body = l.body;
@@ -295,11 +308,6 @@ impl Canvas<'_> {
             Cmd::Library(Lib::Filter) => self.icon(r, "\u{e721}", c.ink),
             Cmd::Library(Lib::Refresh) => self.icon(r, "\u{e72c}", c.dim),
             Cmd::Library(Lib::ClearFilter) => self.center(r, "\u{e8bb}", f.caption, c.dim),
-            Cmd::Library(Lib::RenameNote) => {
-                if let Some(title) = ui.display.pro.as_ref().and_then(|v| v.note.as_deref()) {
-                    self.text(r.inset(p(10), 0), title, f.bold, c.ink, DT_LEFT);
-                }
-            }
             Cmd::Show(Menu::Book | Menu::Note) => self.icon(r, "\u{e712}", c.ink),
             Cmd::Show(Menu::Books | Menu::Notes) => {
                 let Some(view) = &ui.display.pro else { return };

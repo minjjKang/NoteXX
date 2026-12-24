@@ -249,7 +249,12 @@ impl Window {
             Ok(loaded) => Some(loaded),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let text=format!("다음 파일이 없습니다.\n\n{}\n\n새 문서로 열까요? 저장하기 전까지 파일을 만들지 않습니다.",path.display());
-                if !dialog::confirm(self.hwnd(), &text) {
+                if !dialog::confirm(
+                    self.hwnd(),
+                    "파일을 찾을 수 없습니다",
+                    &text,
+                    "새 문서로 열기",
+                ) {
                     return Ok(());
                 }
                 None
@@ -340,8 +345,9 @@ impl Window {
             Mode::Light => "Light",
             Mode::Pro => "Pro",
         };
-        let name = if self.mode() == Mode::Pro && !self.has_document() && !self.panel() {
-            "노트북"
+        let d = self.frame.screen.borrow();
+        let name = if let Some(pro) = d.pro.as_ref().filter(|_| !d.panel) {
+            pro.note.as_deref().unwrap_or("노트북")
         } else {
             &tab.name
         };
@@ -406,7 +412,7 @@ impl Window {
                 pro.failed = false;
             }
             drop(d);
-            if changed {
+            if self.preview_title() || changed {
                 self.title(&tab);
             }
             self.frame.note_changed(tab.dirty);
@@ -572,7 +578,10 @@ impl Window {
         }
         self.select(i)?;
         self.frame.show();
-        let text=format!("‘{}’의 변경 내용을 저장할까요?\n\n‘아니요’를 선택하면 저장하지 않은 내용이 사라집니다.",self.tabs[i].name());
+        let text = format!(
+            "‘{}’ 문서를 닫습니다. ‘저장 안 함’을 선택하면 변경 내용이 사라집니다.",
+            self.tabs[i].name()
+        );
         match dialog::message(self.hwnd(), &text, MB_ICONQUESTION | MB_YESNOCANCEL) {
             IDYES => self.save(false),
             IDNO => Ok(true),
@@ -601,7 +610,7 @@ impl Window {
         let stamp = Stamp::of(&path)?;
         if tab.path.as_ref() == Some(&path) && stamp != tab.stamp {
             let text=format!("파일이 다른 곳에서 변경되었거나 삭제되었습니다.\n\n{}\n\n현재 편집한 내용으로 덮어쓸까요?",path.display());
-            if !dialog::confirm(self.hwnd(), &text) {
+            if !dialog::confirm(self.hwnd(), "파일 변경 확인", &text, "덮어쓰기") {
                 return Ok(false);
             }
         }

@@ -6,7 +6,7 @@ use crate::{
     document::wide_os,
     event,
     layout::Row,
-    notebook::Position,
+    notebook::{temporary_title, Position},
 };
 use std::ptr::null;
 use windows_sys::{core::w, Win32::UI::Shell::ShellExecuteW};
@@ -25,6 +25,7 @@ impl Window {
         let (library, view) = Library::open(data)?;
         let mut w = Self::empty(settings, offset, Some(library))?;
         let lib = w.library.as_ref().unwrap();
+        w.frame.screen.borrow_mut().pro.as_mut().unwrap().widths = lib.widths;
         let mut initial = lib.selected;
         let (tab, warning) = w.read_book(lib, &mut initial)?;
         w.library.as_mut().unwrap().selected = initial;
@@ -75,6 +76,7 @@ impl Window {
         self.frame.note_changed(false);
         self.frame.screen.borrow_mut().search = Search::Closed;
         self.sync_library(books, notes);
+        self.reset_title();
         if let Err(e) = self.refresh(true) {
             self.tabs[0].view = View::Write;
             self.refresh(true)?;
@@ -109,7 +111,7 @@ impl Window {
                         .map(|&pos| {
                             let note = lib.note_at(pos).unwrap();
                             let detail = if lib.filtering {
-                                lib.books[pos.book].name.clone()
+                                lib.books[pos.book].display_path()
                             } else {
                                 note.date()
                             };
@@ -124,8 +126,12 @@ impl Window {
             view.selected = lib.selected.book;
             view.current = lib.visible.iter().position(|&pos| pos == lib.selected);
             view.note = lib.note_at(lib.selected).map(|n| n.title.clone());
-            view.book = lib.book().name.clone();
+            view.book = lib.book().display_path();
             view.book_empty = lib.book().notes.is_empty();
+            view.has_children = lib
+                .books
+                .get(lib.selected.book + 1)
+                .is_some_and(|b| Path::new(&b.name).parent() == Some(Path::new(&lib.book().name)));
             view.filtering = lib.filtering;
             view.dirty = self.dirty();
             if !view.dirty {
@@ -138,10 +144,101 @@ impl Window {
 
     fn remember_note(&self) {
         if let Some(lib) = &self.library {
-            if lib.remember(self.view()).is_err() {
+            let widths = self.frame.screen.borrow().pro.as_ref().unwrap().widths;
+            if lib.remember(self.view(), widths).is_err() {
                 self.frame.notice("마지막 노트 위치를 기록하지 못했습니다.");
             }
         }
+    }
+
+    pub fn reset_title(&self) {
+        let Some(lib) = &self.library else { return };
+        let title = self.frame.sidebar.as_ref().unwrap().title;
+        let note = lib.note_at(lib.selected);
+        unsafe {
+            SetWindowTextW(
+                title,
+                wide(note.map_or("", |n| n.explicit_title())).as_ptr(),
+            );
+        }
+        self.title_cue(
+            note.filter(|n| n.automatic)
+                .map_or("제목 없음", |n| &n.title),
+        );
+    }
+
+    fn title_cue(&self, text: &str) {
+        let field = self.frame.sidebar.as_ref().unwrap().title;
+        unsafe {
+            SendMessageW(
+                field,
+                windows_sys::Win32::UI::Controls::EM_SETCUEBANNER,
+                1,
+                wide(text).as_ptr() as isize,
+            );
+            windows_sys::Win32::Graphics::Gdi::InvalidateRect(field, null(), 0);
+        }
+    }
+
+    pub(super) fn preview_title(&self) -> bool {
+        let lib = self.library.as_ref().unwrap();
+        if !lib.note_at(lib.selected).is_some_and(|n| n.automatic) {
+            return false;
+        }
+        let title = temporary_title(&self.source().prefix());
+        let mut d = self.frame.screen.borrow_mut();
+        let view = d.pro.as_mut().unwrap();
+        if view.note.as_ref() == Some(&title) {
+            return false;
+        }
+        view.note = Some(title.clone());
+        let row = view.current;
+        if let Some(i) = row {
+            Rc::make_mut(&mut view.notes)[i].name = title.clone();
+        }
+        drop(d);
+        self.title_cue(&title);
+        if let Some(i) = row {
+            self.frame.sidebar.as_ref().unwrap().redraw_note(i);
+        }
+        true
+    }
+
+    pub fn commit_title(&mut self) -> io::Result<()> {
+        let Some(lib) = &self.library else {
+            return Ok(());
+        };
+        let Some(note) = lib.note_at(lib.selected) else {
+            return Ok(());
+        };
+        let title = self.frame.sidebar.as_ref().unwrap().title;
+        let name = field_text(title);
+        if note.explicit_title() == name {
+            return Ok(());
+        }
+        let current = lib.current();
+        let result = (|| {
+            if Stamp::of(&current)? != self.tabs[0].stamp {
+                return Err(io::Error::other(
+                    "노트가 외부에서 변경되었습니다. F5로 새로 고쳐 주세요.",
+                ));
+            }
+            let text = self.source().prefix();
+            let lib = self.library.as_mut().unwrap();
+            let path = lib.set_title(&name, &text)?;
+            self.tabs[0].path = Some(path);
+            if lib.filtering {
+                self.filter_changed();
+            } else {
+                self.sync_library(false, true);
+            }
+            self.title(&self.tabs[0].face());
+            self.frame.titlebar();
+            self.remember_note();
+            Ok(())
+        })();
+        self.reset_title();
+        result
     }
 
     fn clear_filter(&mut self) {
@@ -159,8 +256,18 @@ impl Window {
             return;
         };
         let query = field_text(sidebar.filter);
-        self.library.as_mut().unwrap().filter(&query);
+        let draft = if self.dirty() && !query.is_empty() {
+            self.source().text().ok()
+        } else {
+            None
+        };
+        self.library
+            .as_mut()
+            .unwrap()
+            .search(&query, draft.as_deref());
+
         self.sync_library(false, true);
+        self.preview_title();
         self.frame.reflow();
     }
 
@@ -178,8 +285,8 @@ impl Window {
             // Snapped windows only have space for notebook and note selectors.
             if let Some(query) = dialog::prompt(
                 self.hwnd(),
-                "모든 노트 제목 검색",
-                "검색할 제목",
+                "제목 및 본문 검색",
+                "검색어",
                 &field_text(sidebar.filter),
             )? {
                 unsafe {
@@ -308,10 +415,15 @@ impl Window {
         }
         if self.flush_note(false).is_err() {
             self.frame.notice("자동 저장 실패 · Ctrl+S로 확인하세요.");
+        } else if self.library.as_ref().unwrap().filtering {
+            self.filter_changed();
         }
     }
 
     fn flush_note(&mut self, interactive: bool) -> io::Result<bool> {
+        if interactive {
+            self.commit_title()?;
+        }
         if !self.dirty() {
             return Ok(true);
         }
@@ -325,10 +437,20 @@ impl Window {
         }
         self.frame.note_changed(false);
         if saved {
+            self.preview_title();
             self.title(&self.tabs[0].face());
             let lib = self.library.as_mut().unwrap();
             // Do not reset the list or its scroll position on each autosave.
-            if lib.update_date().is_ok() && !lib.filtering {
+            let title = self
+                .frame
+                .screen
+                .borrow()
+                .pro
+                .as_ref()
+                .unwrap()
+                .note
+                .clone();
+            if lib.update_date(title).is_ok() && !lib.filtering {
                 let mut d = self.frame.screen.borrow_mut();
                 let view = d.pro.as_mut().unwrap();
                 if let (Some(i), Some(note)) = (view.current, lib.note_at(lib.selected)) {
@@ -359,8 +481,8 @@ impl Window {
             if !interactive {
                 return Err(io::Error::other("노트가 외부에서 변경되었습니다."));
             }
-            let text = format!("다른 곳에서 노트를 변경하거나 삭제했습니다.\n\n{}\n\n현재 내용으로 저장할까요?\n‘아니요’를 누르면 편집 내용을 유지합니다. Ctrl+Shift+S로 사본을 내보내거나 F5로 다시 읽을 수 있습니다.",path.display());
-            if !dialog::confirm(self.hwnd(), &text) {
+            let text = format!("다른 곳에서 노트를 변경하거나 삭제했습니다.\n\n{}\n\n현재 내용으로 저장할까요?\n‘취소’를 누르면 편집 내용을 유지합니다. Ctrl+Shift+S로 사본을 내보내거나 F5로 다시 읽을 수 있습니다.",path.display());
+            if !dialog::confirm(self.hwnd(), "노트 변경 확인", &text, "덮어쓰기") {
                 return Ok(false);
             }
         }
@@ -382,8 +504,14 @@ impl Window {
             return Ok(false);
         };
         if export {
-            let name = Path::new(path.file_name().unwrap());
-            let Some(target) = dialog::save_as(self.hwnd(), name, Mode::Pro)? else {
+            let lib = self.library.as_ref().unwrap();
+            let note = lib.note_at(lib.selected).unwrap();
+            let name = if note.automatic {
+                crate::notebook::export_name(&self.source().prefix())
+            } else {
+                PathBuf::from(path.file_name().unwrap())
+            };
+            let Some(target) = dialog::save_as(self.hwnd(), &name, Mode::Pro)? else {
                 return Ok(false);
             };
             if document::normalized(&target) != document::normalized(path) {
@@ -451,7 +579,7 @@ impl Window {
         let root = document::normalized(&lib.root());
         // Opening a note already in the library selects it without duplicating it.
         if let Ok(relative) = absolute.strip_prefix(root) {
-            if relative.components().count() == 2
+            if relative.components().count() >= 2
                 && path
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
@@ -485,6 +613,13 @@ impl Window {
                     if !bar.is_list(focus) {
                         self.frame.focus_body();
                     }
+                }
+            }
+            Lib::RenameNote => {
+                let field = self.frame.sidebar.as_ref().unwrap().title;
+                unsafe {
+                    SetFocus(field);
+                    SendMessageW(field, EM_SETSEL, 0, -1);
                 }
             }
             Lib::Filter => self.focus_filter()?,
@@ -538,11 +673,12 @@ impl Window {
                 }
             }
             Lib::Refresh => {
-                let target = lib.current();
+                self.commit_title()?;
+                let target = self.library.as_ref().unwrap().current();
                 let why = match self.flush_note(false) {
                     Ok(_) => Reload::Refresh,
                     Err(e) => {
-                        if !dialog::confirm(owner, &format!("노트를 저장하지 못했습니다.\n{e}\n\n저장하지 않은 변경 내용을 버리고 디스크에서 다시 읽을까요?\n취소한 뒤 Ctrl+Shift+S로 사본을 내보낼 수 있습니다.")) {
+                        if !dialog::confirm(owner, "노트 다시 읽기", &format!("노트를 저장하지 못했습니다.\n{e}\n\n저장하지 않은 변경 내용을 버리고 디스크에서 다시 읽을까요?\n취소한 뒤 Ctrl+Shift+S로 사본을 내보낼 수 있습니다."), "다시 읽기") {
                             return Ok(());
                         }
                         Reload::Discard
@@ -559,9 +695,24 @@ impl Window {
         if !self.flush_note(true)? {
             return Ok(());
         }
+        if action == Lib::NewNote {
+            let view = match self.view() {
+                View::Preview => View::Split,
+                v => v,
+            };
+            let (path, note) = self.library.as_ref().unwrap().new_draft()?;
+            let (format, source, stamp) = document::load(&path)?;
+            let tab = self.make_tab(Some(path), format, source, Some(stamp))?;
+            self.library.as_mut().unwrap().select_draft(note);
+            self.clear_filter();
+            self.install_note(tab, view, true, true)?;
+            self.remember_note();
+            self.frame.focus_body();
+            return Ok(());
+        }
         let owner = self.hwnd();
         let lib = self.library.as_ref().unwrap();
-        let book = &lib.book().name;
+        let book = lib.book().leaf();
         let note = lib.note_at(lib.selected).map_or("", |n| n.title.as_str());
         let check_current = || -> io::Result<()> {
             if lib.selected.note.is_some() && Stamp::of(&lib.current())? != self.tabs[0].stamp {
@@ -570,26 +721,24 @@ impl Window {
             Ok(())
         };
         let target = match action {
-            Lib::NewBook | Lib::NewNote | Lib::RenameBook | Lib::RenameNote => {
+            Lib::NewBook | Lib::NewChild | Lib::RenameBook => {
                 let (title, label, initial) = match action {
                     Lib::NewBook => ("새 노트북", "노트북 이름", lib.suggested_book()?),
-                    Lib::NewNote => ("새 노트", "노트 제목", lib.suggested_note()?),
-                    Lib::RenameBook => ("노트북 이름 변경", "노트북 이름", book.clone()),
-                    _ => ("노트 제목 변경", "노트 제목", note.to_owned()),
+                    Lib::NewChild => ("하위 노트북 추가", "노트북 이름", lib.suggested_child()?),
+                    _ => ("노트북 이름 변경", "노트북 이름", book.to_owned()),
                 };
                 let mut value = initial;
                 loop {
                     let Some(name) = dialog::prompt(owner, title, label, &value)? else {
                         return Ok(());
                     };
-                    if matches!(action, Lib::RenameBook | Lib::RenameNote) {
+                    if action == Lib::RenameBook {
                         check_current()?;
                     }
                     let result = match action {
                         Lib::NewBook => lib.create_book(&name),
-                        Lib::NewNote => lib.create_note(&name, "", false),
-                        Lib::RenameBook => lib.rename_book(&name),
-                        _ => lib.rename_note(&name),
+                        Lib::NewChild => lib.create_child(&name),
+                        _ => lib.rename_book(&name),
                     };
                     match result {
                         Ok(path) => break path,
@@ -601,19 +750,23 @@ impl Window {
                 }
             }
             Lib::RemoveBook => {
-                if !dialog::confirm(owner, &format!("빈 노트북 ‘{book}’을 삭제할까요?"))
-                {
+                if !dialog::confirm(
+                    owner,
+                    "노트북 삭제",
+                    &format!("빈 노트북 ‘{book}’을 삭제할까요?"),
+                    "삭제",
+                ) {
                     return Ok(());
                 }
                 lib.remove_book()?;
-                lib.root()
+                lib.folder().parent().unwrap().to_owned()
             }
             Lib::MoveTo(to) => {
                 check_current()?;
-                lib.move_note(to, note)?
+                lib.move_note(to, lib.note_at(lib.selected).unwrap().stem())?
             }
             Lib::TrashNote => {
-                if !dialog::confirm(owner, &format!("‘{note}’ 노트를 NoteXX 휴지통으로 옮길까요?\n파일 메뉴에서 휴지통 폴더를 열 수 있습니다.")) {
+                if !dialog::confirm(owner, "휴지통으로 이동", &format!("‘{note}’ 노트를 NoteXX 휴지통으로 옮길까요?\n파일 메뉴에서 휴지통 폴더를 열 수 있습니다."), "이동") {
                     return Ok(());
                 }
                 check_current()?;
@@ -623,8 +776,7 @@ impl Window {
             _ => return Ok(()),
         };
         let why = match action {
-            Lib::NewNote => Reload::NewNote,
-            Lib::RenameNote | Lib::RenameBook | Lib::MoveTo(_) => Reload::Moved,
+            Lib::RenameBook | Lib::MoveTo(_) => Reload::Moved,
             _ => Reload::Refresh,
         };
         self.reload_notes(&target, why)
@@ -644,6 +796,93 @@ mod tests {
 
     fn editor_path(w: &Window) -> PathBuf {
         w.tabs[0].path.clone().unwrap()
+    }
+
+    #[test]
+    fn immediate_drafts_keep_body_and_undo_when_setting_or_clearing_titles() {
+        let _guard = test_ui();
+        let (data, mut w) = test_pro();
+        w.library_command(Lib::NewNote).unwrap();
+        let path = editor_path(&w);
+        let field = w.frame.sidebar.as_ref().unwrap().title;
+        assert!(field_text(field).is_empty());
+        let editor = w.source();
+        editor.replace("\r## 임시 제목\r본문");
+        w.content_changed(editor.0);
+        assert_eq!(
+            w.frame
+                .screen
+                .borrow()
+                .pro
+                .as_ref()
+                .unwrap()
+                .note
+                .as_deref(),
+            Some("임시 제목")
+        );
+        assert_eq!(editor_path(&w), path);
+        unsafe {
+            SetWindowTextW(field, wide("제목 지정").as_ptr());
+        }
+        w.commit_title().unwrap();
+        assert_eq!(w.source().0, editor.0);
+        assert!(editor_path(&w).ends_with("제목 지정.md"));
+        assert!(!path.exists());
+        unsafe {
+            SetWindowTextW(field, wide("첫 노트").as_ptr());
+        }
+        assert!(w.commit_title().is_err());
+        assert!(editor_path(&w).ends_with("제목 지정.md"));
+        unsafe {
+            SetWindowTextW(field, w!(""));
+        }
+        w.commit_title().unwrap();
+        let cleared = editor_path(&w);
+        assert!(w.finish_pro().unwrap());
+        drop(w);
+        let mut w = Window::new_pro(Settings::default(), 0, &data.0).unwrap();
+        assert_eq!(editor_path(&w), cleared);
+        assert_eq!(w.source().text().unwrap(), "\r## 임시 제목\r본문");
+        assert_eq!(
+            w.frame
+                .screen
+                .borrow()
+                .pro
+                .as_ref()
+                .unwrap()
+                .note
+                .as_deref(),
+            Some("임시 제목")
+        );
+        w.library_command(Lib::NewNote).unwrap();
+        assert_ne!(editor_path(&w), cleared);
+        assert_eq!(w.count(), 1);
+    }
+
+    #[test]
+    fn body_search_uses_unsaved_changes_and_invalidates_cached_text_on_save() {
+        let _guard = test_ui();
+        let (_data, mut w) = test_pro();
+        let filter = w.frame.sidebar.as_ref().unwrap().filter;
+        unsafe {
+            SetWindowTextW(filter, wide("Needle").as_ptr());
+        }
+        w.filter_changed();
+        assert!(w.library.as_ref().unwrap().visible.is_empty());
+        let ed = w.source();
+        ed.replace("본문 NEEDLE");
+        w.content_changed(ed.0);
+        w.filter_changed();
+        assert_eq!(w.library.as_ref().unwrap().visible.len(), 1);
+        w.autosave();
+        w.filter_changed();
+        assert_eq!(w.library.as_ref().unwrap().visible.len(), 1);
+        ed.select(0, ed.len());
+        ed.replace("다른 내용");
+        w.content_changed(ed.0);
+        w.autosave();
+        w.filter_changed();
+        assert!(w.library.as_ref().unwrap().visible.is_empty());
     }
 
     #[test]

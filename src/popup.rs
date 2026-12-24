@@ -27,7 +27,7 @@ fn glyph(c: Cmd) -> &'static str {
     match c {
         Cmd::New | Cmd::Library(Lib::NewNote) => "\u{e710}",
         Cmd::OpenPro | Cmd::Show(Menu::Book | Menu::Books) => "\u{e82d}",
-        Cmd::CopyToPro | Cmd::Library(Lib::NewBook) => "\u{e82e}",
+        Cmd::CopyToPro | Cmd::Library(Lib::NewBook | Lib::NewChild) => "\u{e82e}",
         Cmd::Show(Menu::Note | Menu::Notes) => "\u{e8a5}",
         Cmd::Show(Menu::Move) | Cmd::Library(Lib::MoveTo(_)) => "\u{e8de}",
         Cmd::Library(Lib::Refresh) => "\u{e72c}",

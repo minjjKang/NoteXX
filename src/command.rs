@@ -50,6 +50,7 @@ pub enum Menu {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryCmd {
     NewBook,
+    NewChild,
     NewNote,
     RenameBook,
     RenameNote,
@@ -123,9 +124,17 @@ pub enum Cmd {
     SelectAll,
     Delete,
     Divider,
+    BooksDivider,
+    NotesDivider,
 }
 
 impl Cmd {
+    pub fn divider(self) -> bool {
+        matches!(
+            self,
+            Self::Divider | Self::BooksDivider | Self::NotesDivider
+        )
+    }
     pub fn needs_document(self) -> bool {
         use Cmd::*;
         matches!(
@@ -176,6 +185,8 @@ impl Cmd {
             Mark(_)
             | View(_)
             | Divider
+            | BooksDivider
+            | NotesDivider
             | Library(_)
             | Show(
                 Menu::Format
@@ -203,7 +214,7 @@ impl Cmd {
             Library(LibraryCmd::NewBook) => "새 노트북 (Ctrl+Shift+N)",
             Library(LibraryCmd::NewNote) => "새 노트 (Ctrl+N)",
             Library(LibraryCmd::RenameNote) => "노트 제목 변경 (F2)",
-            Library(LibraryCmd::Filter) => "모든 노트 제목 검색 (Ctrl+Shift+F)",
+            Library(LibraryCmd::Filter) => "제목 및 본문 검색 (Ctrl+Shift+F)",
             Library(LibraryCmd::ClearFilter) => "검색 지우기 (Esc)",
             Library(LibraryCmd::Refresh) => "노트북 새로 고침 (F5)",
             Library(LibraryCmd::OpenFolder) => "현재 노트북 폴더 열기",

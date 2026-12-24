@@ -231,6 +231,7 @@ impl Check {
 }
 pub fn install(version: &str, hash: &str, silent: bool) -> io::Result<()> {
     shell(include_str!("../scripts/install-update.ps1"))
+        .env("NOTEXX_ERROR_UI", std::env::current_exe()?)
         .env("NOTEXX_VERSION", version)
         .env("NOTEXX_HASH", hash)
         .env("NOTEXX_RESTART_HIDDEN", if silent { "1" } else { "0" })
@@ -361,13 +362,13 @@ mod tests {
     #[ignore = "requires GitHub network access"]
     fn winhttp_release_redirect() {
         let msi = get(
-            "/minjjKang/NoteXX/releases/download/v1.3.2/NoteXX-1.3.2-x64.msi",
-            462848,
+            "/minjjKang/NoteXX/releases/download/v1.4.0/NoteXX-1.4.0-x64.msi",
+            524288,
         )
         .unwrap();
         assert_eq!(
             sha256(&msi).unwrap(),
-            "9c469e490b9acbc21f2bb84e11a0ca52b8934c02da2a600174f713076dd527b5"
+            "6cdf770fe33916b2c8b8ec13c132fb497253168fddc24625bef54ab234dba5cc"
         );
     }
 }

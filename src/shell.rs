@@ -1,3 +1,5 @@
+pub mod jump_list;
+
 use crate::{
     command::{Cmd, Mode},
     document::wide,

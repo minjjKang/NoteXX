@@ -25,6 +25,7 @@ pub enum Event {
     SaveSession,
     SaveNote,
     FilterChanged,
+    CommitTitle,
     LibraryMenu(LibraryCmd, POINT),
     SystemTheme,
     TaskbarCreated,

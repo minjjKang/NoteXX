@@ -1,128 +1,46 @@
-mod name;
+mod content;
+mod files;
 use crate::{
     command::{Cmd, LibraryCmd as Lib, Menu, Mode, Search, View},
-    document::{wide, wide_os, Encoding, Eol},
+    document::{wide, Encoding, Eol},
     edit::{Edit, EM_CANREDO},
     font::{self, Font, Style, MAX_SIZE, MIN_SIZE},
     layout::Display,
     markdown::Mark,
     popup::Popup,
 };
-pub use name::prompt;
-use std::{
-    ffi::OsString,
-    io,
-    mem::size_of,
-    os::windows::ffi::OsStringExt,
-    path::{Path, PathBuf},
-};
+pub use content::prompt;
+pub use files::{open, save_as};
+use std::io;
 use windows_sys::{
     core::w,
     Win32::{
         Foundation::{HWND, POINT},
         UI::{
-            Controls::{Dialogs::*, EM_CANUNDO, EM_GETSEL, EM_SETSEL},
+            Controls::{EM_CANUNDO, EM_GETSEL, EM_SETSEL},
             WindowsAndMessaging::*,
         },
     },
 };
 
 pub fn message(hwnd: HWND, text: &str, options: u32) -> i32 {
-    unsafe { MessageBoxW(hwnd, wide(text).as_ptr(), w!("NoteXX"), options) }
+    content::message(hwnd, text, options).unwrap_or_else(|_| {
+        // Last resort if Windows cannot create the custom controls.
+        unsafe { MessageBoxW(hwnd, wide(text).as_ptr(), w!("NoteXX"), options) }
+    })
 }
 pub fn error(hwnd: HWND, text: impl std::fmt::Display) {
     message(hwnd, &text.to_string(), MB_OK | MB_ICONERROR);
 }
-pub fn confirm(hwnd: HWND, text: &str) -> bool {
-    message(hwnd, text, MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) == IDYES
-}
-
-fn file_dialog(owner: HWND, initial: Option<&Path>, mode: Mode) -> io::Result<Vec<PathBuf>> {
-    let mut buffer = vec![0u16; 65536];
-    let mut info = OPENFILENAMEW {
-        lStructSize: size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: owner,
-        lpstrFile: buffer.as_mut_ptr(),
-        nMaxFile: buffer.len() as u32,
-        nFilterIndex: 1,
-        Flags: OFN_EXPLORER
-            | OFN_ENABLESIZING
-            | OFN_PATHMUSTEXIST
-            | OFN_HIDEREADONLY
-            | OFN_NOCHANGEDIR,
-        ..Default::default()
-    };
-    let filter;
-    let ok = if let Some(path) = initial {
-        if mode == Mode::Pro {
-            filter = wide("Markdown 노트 (*.md)\0*.md\0모든 파일 (*.*)\0*.*\0");
-            info.lpstrDefExt = w!("md");
-            info.lpstrTitle = w!("노트 사본 내보내기");
-        } else {
-            filter = wide("텍스트 문서 (*.txt)\0*.txt\0모든 파일 (*.*)\0*.*\0");
-            info.lpstrDefExt = w!("txt");
-            info.lpstrTitle = w!("다른 이름으로 저장");
-            if path
-                .extension()
-                .is_some_and(|ext| !ext.eq_ignore_ascii_case("txt"))
-            {
-                info.nFilterIndex = 2;
-            }
-        }
-        info.lpstrFilter = filter.as_ptr();
-        info.Flags |= OFN_OVERWRITEPROMPT | OFN_NOREADONLYRETURN;
-        let init = wide_os(path.as_os_str());
-        if init.len() <= buffer.len() {
-            buffer[..init.len()].copy_from_slice(&init);
-        }
-        unsafe { GetSaveFileNameW(&mut info) }
-    } else {
-        if mode == Mode::Pro {
-            info.lpstrTitle = w!("현재 노트북으로 사본 가져오기");
-            filter = wide("Markdown 및 텍스트\0*.md;*.markdown;*.mdown;*.mkd;*.mkdn;*.txt;*.log\0모든 파일 (*.*)\0*.*\0");
-        } else {
-            filter = wide("텍스트 파일\0*.txt;*.log;*.md;*.markdown;*.mdown;*.mkd;*.mkdn\0모든 파일 (*.*)\0*.*\0");
-        }
-        info.lpstrFilter = filter.as_ptr();
-        info.Flags |= OFN_FILEMUSTEXIST | OFN_ALLOWMULTISELECT;
-        unsafe { GetOpenFileNameW(&mut info) }
-    };
-    if ok == 0 {
-        let code = unsafe { CommDlgExtendedError() };
-        if code != 0 {
-            return Err(io::Error::other(format!(
-                "파일 선택 창을 열지 못했습니다. (0x{code:04x})"
-            )));
-        }
-        return Ok(Vec::new());
-    }
-    Ok(selected_paths(&buffer, initial.is_none()))
-}
-
-fn selected_paths(buf: &[u16], multi: bool) -> Vec<PathBuf> {
-    let mut parts = buf
-        .split(|c| *c == 0)
-        .take_while(|s| !s.is_empty())
-        .map(|s| PathBuf::from(OsString::from_wide(s)));
-    let Some(first) = parts.next() else {
-        return vec![];
-    };
-    if !multi {
-        return vec![first];
-    }
-    let paths: Vec<_> = parts.map(|p| first.join(p)).collect();
-    if paths.is_empty() {
-        vec![first]
-    } else {
-        paths
-    }
-}
-
-pub fn open(hwnd: HWND, mode: Mode) -> io::Result<Vec<PathBuf>> {
-    file_dialog(hwnd, None, mode)
-}
-pub fn save_as(hwnd: HWND, initial: &Path, mode: Mode) -> io::Result<Option<PathBuf>> {
-    Ok(file_dialog(hwnd, Some(initial), mode)?.into_iter().next())
+pub fn confirm(hwnd: HWND, title: &str, text: &str, action: &'static str) -> bool {
+    content::confirm(hwnd, title, text, action).unwrap_or_else(|_| unsafe {
+        MessageBoxW(
+            hwnd,
+            wide(text).as_ptr(),
+            wide(title).as_ptr(),
+            MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2,
+        ) == IDYES
+    })
 }
 
 pub fn font_choice(hwnd: HWND, pt: POINT, field: Cmd, mut font: Font, dark: bool) -> Option<Font> {
@@ -357,8 +275,9 @@ pub fn menu(
     }
     match kind {
         Menu::File if d.pro.is_some() => {
-            m.item("새 노트(&N)...\tCtrl+N", Cmd::Library(Lib::NewNote));
+            m.item("새 노트(&N)\tCtrl+N", Cmd::Library(Lib::NewNote));
             m.item("새 노트북(&B)...\tCtrl+Shift+N", Cmd::Library(Lib::NewBook));
+            m.item("하위 노트북 추가...", Cmd::Library(Lib::NewChild));
             m.item("노트 가져오기(&O)...\tCtrl+O", Cmd::Open);
             if d.has_document() {
                 m.item("저장(&S)\tCtrl+S", Cmd::Save);
@@ -393,10 +312,7 @@ pub fn menu(
         }
         Menu::Edit => {
             if d.pro.is_some() {
-                m.item(
-                    "모든 노트 제목 검색\tCtrl+Shift+F",
-                    Cmd::Library(Lib::Filter),
-                );
+                m.item("제목 및 본문 검색\tCtrl+Shift+F", Cmd::Library(Lib::Filter));
                 m.sep();
             }
             if d.has_document() {
@@ -501,7 +417,7 @@ pub fn menu(
                             Lib::Book(i)
                         };
                         m.option(
-                            &book.name.replace('&', "&&"),
+                            &book.name.replace('\\', " › ").replace('&', "&&"),
                             Cmd::Library(dest),
                             i == pro.selected,
                             !move_to || i != pro.selected,
@@ -510,6 +426,7 @@ pub fn menu(
                     if kind == Menu::Books {
                         m.sep();
                         m.item("새 노트북...\tCtrl+Shift+N", Cmd::Library(Lib::NewBook));
+                        m.item("하위 노트북 추가...", Cmd::Library(Lib::NewChild));
                         m.item("노트북 관리...", Cmd::Show(Menu::Book));
                     }
                 }
@@ -533,13 +450,14 @@ pub fn menu(
                         m.item("검색 지우기", Cmd::Library(Lib::ClearFilter));
                     }
                     m.item(
-                        "모든 노트 제목 검색...\tCtrl+Shift+F",
+                        "제목 및 본문 검색...\tCtrl+Shift+F",
                         Cmd::Library(Lib::Filter),
                     );
-                    m.item("새 노트...\tCtrl+N", Cmd::Library(Lib::NewNote));
+                    m.item("새 노트\tCtrl+N", Cmd::Library(Lib::NewNote));
                 }
                 Menu::Book => {
                     m.item("새 노트북...\tCtrl+Shift+N", Cmd::Library(Lib::NewBook));
+                    m.item("하위 노트북 추가...", Cmd::Library(Lib::NewChild));
                     m.item("노트북 이름 변경...", Cmd::Library(Lib::RenameBook));
                     m.item("폴더 열기", Cmd::Library(Lib::OpenFolder));
                     m.sep();
@@ -547,11 +465,11 @@ pub fn menu(
                         "빈 노트북 삭제...",
                         Cmd::Library(Lib::RemoveBook),
                         false,
-                        pro.books.len() > 1 && pro.book_empty,
+                        pro.books.len() > 1 && pro.book_empty && !pro.has_children,
                     );
                 }
                 Menu::Note if d.has_document() => {
-                    m.item("제목 변경...\tF2", Cmd::Library(Lib::RenameNote));
+                    m.item("제목 변경\tF2", Cmd::Library(Lib::RenameNote));
                     m.option(
                         "다른 노트북으로 이동...\tCtrl+Shift+M",
                         Cmd::Show(Menu::Move),
@@ -591,24 +509,4 @@ pub fn menu(
         matches!(kind, Menu::Zoom | Menu::Encoding | Menu::Eol),
         d.dark,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn unicode_multiselect() {
-        let buf = wide("C:\\문서\0하나.txt\0하나 더.md\0");
-        assert_eq!(
-            selected_paths(&buf, true),
-            vec![
-                PathBuf::from(r"C:\문서\하나.txt"),
-                PathBuf::from(r"C:\문서\하나 더.md")
-            ]
-        );
-        assert_eq!(
-            selected_paths(&wide("C:\\문서\\한글.txt\0"), true),
-            vec![PathBuf::from(r"C:\문서\한글.txt")]
-        );
-    }
 }

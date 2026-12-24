@@ -1,4 +1,4 @@
-//! The directory tree is the catalogue. Only the last selection and view live in
+//! The directory tree is the catalogue. The last selection, pane widths and view live in
 //! pro.json. Names read from that file are matched against enumerated entries,
 //! never used to construct a path for I/O.
 use crate::{
@@ -22,15 +22,51 @@ use windows_sys::Win32::{
 struct Bookmark {
     selected: PathBuf,
     view: View,
+    #[serde(default)]
+    widths: [i32; 2],
 }
 
 pub struct Note {
     pub title: String,
     file: String,
+    pub automatic: bool,
+    body: Option<String>,
     modified: u64,
 }
 
+const DRAFT: &str = "제목 없음-";
+
+fn automatic(stem: &str) -> bool {
+    stem.strip_prefix(DRAFT)
+        .is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub fn temporary_title(text: &str) -> String {
+    let line = text
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or("제목 없음");
+    let rest = line.trim_start_matches('#');
+    let title = if (1..=6).contains(&(line.len() - rest.len())) && rest.starts_with(' ') {
+        rest.trim_start()
+    } else {
+        line
+    };
+    title.chars().take(80).collect()
+}
+
 impl Note {
+    pub fn explicit_title(&self) -> &str {
+        if self.automatic {
+            ""
+        } else {
+            &self.title
+        }
+    }
+    pub fn stem(&self) -> &str {
+        Path::new(&self.file).file_stem().unwrap().to_str().unwrap()
+    }
     pub fn date(&self) -> String {
         let time = FILETIME {
             dwLowDateTime: self.modified as u32,
@@ -52,6 +88,16 @@ impl Note {
     }
 }
 
+impl Book {
+    pub fn display_path(&self) -> String {
+        self.name.replace('\\', " › ")
+    }
+
+    pub fn leaf(&self) -> &str {
+        self.name.rsplit('\\').next().unwrap()
+    }
+}
+
 pub struct Book {
     pub name: String,
     pub notes: Vec<Note>,
@@ -69,6 +115,8 @@ pub struct Library {
     pub selected: Position,
     pub visible: Vec<Position>,
     pub filtering: bool,
+    pub widths: [i32; 2],
+    cached_bytes: usize,
 }
 
 fn checked_name(input: &str) -> io::Result<&str> {
@@ -117,19 +165,13 @@ fn ensure_dir(path: &Path) -> io::Result<()> {
     check_dir(path)
 }
 
-fn entries(folder: &Path, directories: bool) -> io::Result<Vec<(String, u64)>> {
+fn entries(folder: &Path) -> io::Result<Vec<(String, u64, bool)>> {
     check_dir(folder)?;
     let mut items = Vec::new();
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         let meta = entry.metadata()?;
-        if !ordinary(&meta)
-            || (if directories {
-                !meta.is_dir()
-            } else {
-                !meta.is_file()
-            })
-        {
+        if !ordinary(&meta) || !(meta.is_dir() || meta.is_file()) {
             continue;
         }
         let Ok(name) = entry.file_name().into_string() else {
@@ -138,7 +180,7 @@ fn entries(folder: &Path, directories: bool) -> io::Result<Vec<(String, u64)>> {
         if checked_name(&name).ok() != Some(name.as_str()) {
             continue;
         }
-        items.push((name, meta.last_write_time()));
+        items.push((name, meta.last_write_time(), meta.is_dir()));
     }
     Ok(items)
 }
@@ -164,6 +206,14 @@ fn checked_title(name: &str) -> io::Result<&str> {
     Ok(name)
 }
 
+pub fn export_name(text: &str) -> PathBuf {
+    let title = temporary_title(text);
+    PathBuf::from(format!(
+        "{}.md",
+        checked_title(&title).unwrap_or("제목 없음")
+    ))
+}
+
 fn move_without_replacing(source: &Path, target: PathBuf) -> io::Result<PathBuf> {
     if source == target {
         return Ok(target);
@@ -185,39 +235,64 @@ impl Library {
             .unwrap_or(Bookmark {
                 selected: PathBuf::new(),
                 view: View::Split,
+                widths: [0; 2],
             });
-        Ok((Self::scan(data, &bookmark.selected)?, bookmark.view))
+        let mut lib = Self::scan(data, &bookmark.selected)?;
+        lib.widths = bookmark.widths;
+        Ok((lib, bookmark.view))
     }
 
     fn scan(data: &Path, selected: &Path) -> io::Result<Self> {
         let root = data.join("Notebooks");
         ensure_dir(&root)?;
-        let mut dirs = entries(&root, true)?;
+        let mut dirs: Vec<_> = entries(&root)?
+            .into_iter()
+            .filter(|e| e.2)
+            .map(|e| e.0)
+            .collect();
         if dirs.is_empty() {
             let default = "기본 노트북";
             fs::create_dir(root.join(default))?;
-            dirs.push((default.to_owned(), 0));
+            dirs.push(default.to_owned());
         }
-        dirs.sort_by_cached_key(|(name, _)| name.to_lowercase());
+        dirs.sort_by_cached_key(|name| std::cmp::Reverse(name.to_lowercase()));
         let mut books = Vec::new();
         let mut active = 0;
         let mut current = 0;
-        for (index, (name, _)) in dirs.into_iter().enumerate() {
+        while let Some(name) = dirs.pop() {
+            let index = books.len();
+            let mut children = Vec::new();
             let mut notes = Vec::new();
-            for (file, modified) in entries(&root.join(&name), false)? {
+            for (file, modified, dir) in entries(&root.join(&name))? {
+                if dir {
+                    children.push(format!("{name}\\{file}"));
+                    continue;
+                }
                 let path = Path::new(&file);
                 if path
                     .extension()
                     .is_some_and(|s| s.eq_ignore_ascii_case("md"))
                 {
                     let title = path.file_stem().unwrap().to_string_lossy().into_owned();
+                    let automatic = automatic(&title);
+                    let title = if automatic {
+                        document::load(&root.join(&name).join(&file))
+                            .map(|(_, text, _)| temporary_title(&text))
+                            .unwrap_or_else(|_| "제목 없음".into())
+                    } else {
+                        title
+                    };
                     notes.push(Note {
+                        automatic,
+                        body: None,
                         title,
                         file,
                         modified,
                     });
                 }
             }
+            children.sort_by_cached_key(|name| std::cmp::Reverse(name.to_lowercase()));
+            dirs.extend(children);
             notes.sort_by(|a, b| {
                 b.modified
                     .cmp(&a.modified)
@@ -239,6 +314,8 @@ impl Library {
             selected: Position { book: active, note },
             visible: Vec::new(),
             filtering: false,
+            widths: [0; 2],
+            cached_bytes: 0,
         };
         library.filter("");
         Ok(library)
@@ -248,15 +325,18 @@ impl Library {
         self.data.join("Notebooks")
     }
     pub fn reload(&self, target: &Path) -> io::Result<Self> {
-        Self::scan(
+        let mut lib = Self::scan(
             &self.data,
             target.strip_prefix(self.root()).unwrap_or(target),
-        )
+        )?;
+        lib.widths = self.widths;
+        Ok(lib)
     }
-    pub fn remember(&self, view: View) -> io::Result<()> {
+    pub fn remember(&self, view: View, widths: [i32; 2]) -> io::Result<()> {
         let path = self.data.join("pro.json");
         let bookmark = Bookmark {
             selected: self.relative(self.selected),
+            widths,
             view,
         };
         document::store(&path, &serde_json::to_vec(&bookmark)?, Stamp::of(&path)?)
@@ -288,19 +368,46 @@ impl Library {
         })
     }
     pub fn filter(&mut self, query: &str) {
+        self.search(query, None);
+    }
+
+    pub fn search(&mut self, query: &str, draft: Option<&str>) {
         let key = query.trim().to_lowercase();
         self.filtering = !key.is_empty();
         self.visible.clear();
-        for (book, b) in self.books.iter().enumerate() {
+        for book in 0..self.books.len() {
             if !self.filtering && book != self.selected.book {
                 continue;
             }
-            for (i, note) in b.notes.iter().enumerate() {
-                if !self.filtering || note.title.to_lowercase().contains(&key) {
-                    self.visible.push(Position {
-                        book,
-                        note: Some(i),
-                    });
+            for i in 0..self.books[book].notes.len() {
+                let pos = Position {
+                    book,
+                    note: Some(i),
+                };
+                let n = &self.books[book].notes[i];
+                let current = draft.filter(|_| pos == self.selected);
+                let found = if !self.filtering
+                    || (!n.automatic || current.is_none()) && n.title.to_lowercase().contains(&key)
+                {
+                    true
+                } else if let Some(text) = current {
+                    text.to_lowercase().contains(&key)
+                } else if let Some(body) = &n.body {
+                    body.contains(&key)
+                } else if let Ok((_, text, _)) = self.validate(pos).and_then(|p| document::load(&p))
+                {
+                    let body = text.to_lowercase();
+                    let hit = body.contains(&key);
+                    if self.cached_bytes + body.len() <= 16 * 1024 * 1024 {
+                        self.cached_bytes += body.len();
+                        self.books[book].notes[i].body = Some(body);
+                    }
+                    hit
+                } else {
+                    false
+                };
+                if found {
+                    self.visible.push(pos);
                 }
             }
         }
@@ -308,7 +415,11 @@ impl Library {
 
     pub fn validate(&self, pos: Position) -> io::Result<PathBuf> {
         check_dir(&self.root())?;
-        check_dir(&self.root().join(&self.books[pos.book].name))?;
+        let mut folder = self.root();
+        for part in Path::new(&self.books[pos.book].name).components() {
+            folder.push(part);
+            check_dir(&folder)?;
+        }
         let path = self.root().join(self.relative(pos));
         if pos.note.is_some() {
             let m = fs::symlink_metadata(&path)?;
@@ -318,10 +429,19 @@ impl Library {
         }
         Ok(path)
     }
-    pub fn update_date(&mut self) -> io::Result<()> {
+    pub fn update_date(&mut self, title: Option<String>) -> io::Result<()> {
         if let Some(index) = self.selected.note {
             let modified = fs::metadata(self.current())?.last_write_time();
-            self.books[self.selected.book].notes[index].modified = modified;
+            let n = &mut self.books[self.selected.book].notes[index];
+            if n.automatic {
+                if let Some(title) = title {
+                    n.title = title;
+                }
+            }
+            n.modified = modified;
+            if let Some(body) = n.body.take() {
+                self.cached_bytes -= body.len();
+            }
         }
         Ok(())
     }
@@ -336,14 +456,49 @@ impl Library {
         let path = unique_path(&self.root(), "새 노트북", "")?;
         Ok(path.file_name().unwrap().to_string_lossy().into_owned())
     }
-    pub fn suggested_note(&self) -> io::Result<String> {
-        let path = unique_path(&self.folder(), "새 노트", ".md")?;
-        Ok(path.file_stem().unwrap().to_string_lossy().into_owned())
+    pub fn create_child(&self, name: &str) -> io::Result<PathBuf> {
+        let folder = self.validate(Position {
+            book: self.selected.book,
+            note: None,
+        })?;
+        let path = folder.join(checked_name(name)?);
+        fs::create_dir(&path)?;
+        Ok(path)
+    }
+    pub fn suggested_child(&self) -> io::Result<String> {
+        let path = unique_path(&self.folder(), "새 노트북", "")?;
+        Ok(path.file_name().unwrap().to_string_lossy().into_owned())
+    }
+    pub fn new_draft(&self) -> io::Result<(PathBuf, Note)> {
+        let stem = Self::draft_name();
+        let path = self.create_note(&stem, "", false)?;
+        let note = Note {
+            title: temporary_title(""),
+            file: format!("{stem}.md"),
+            automatic: true,
+            body: None,
+            modified: fs::metadata(&path)?.last_write_time(),
+        };
+        Ok((path, note))
+    }
+    // Only switch after the editor for the new file has been created successfully.
+    pub fn select_draft(&mut self, note: Note) {
+        self.books[self.selected.book].notes.insert(0, note);
+        self.selected.note = Some(0);
+        self.filter("");
+    }
+
+    fn draft_name() -> String {
+        let ticks = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+        format!("{DRAFT}{ticks:016x}")
     }
     pub fn rename_book(&self, name: &str) -> io::Result<PathBuf> {
         let old = self.validate(self.selected)?;
         let folder = self.folder();
-        let new = move_without_replacing(&folder, self.root().join(checked_name(name)?))?;
+        let new = move_without_replacing(&folder, folder.with_file_name(checked_name(name)?))?;
         Ok(new.join(old.strip_prefix(&folder).unwrap()))
     }
     pub fn remove_book(&self) -> io::Result<()> {
@@ -377,17 +532,37 @@ impl Library {
         document::store(&path, &Format::default().serialize(text)?, None)?;
         Ok(path)
     }
+    pub fn set_title(&mut self, name: &str, text: &str) -> io::Result<PathBuf> {
+        let empty = name.trim().is_empty();
+        if automatic(name.trim()) {
+            return Err(io::Error::other(
+                "자동 생성 파일 이름은 사용할 수 없습니다.",
+            ));
+        }
+        let path = self.rename_note(&if empty {
+            Self::draft_name()
+        } else {
+            name.trim().to_owned()
+        })?;
+        let note = &mut self.books[self.selected.book].notes[self.selected.note.unwrap()];
+        note.file = path.file_name().unwrap().to_string_lossy().into_owned();
+        note.automatic = empty;
+        note.title = if empty {
+            temporary_title(text)
+        } else {
+            name.trim().to_owned()
+        };
+        Ok(path)
+    }
     pub fn rename_note(&self, name: &str) -> io::Result<PathBuf> {
         self.move_note(self.selected.book, name)
     }
     pub fn move_note(&self, book: usize, title: &str) -> io::Result<PathBuf> {
         let source = self.checked_note()?;
-        let target = self
-            .books
+        self.books
             .get(book)
             .ok_or_else(|| io::Error::other("노트북을 찾을 수 없습니다."))?;
-        let folder = self.root().join(&target.name);
-        check_dir(&folder)?;
+        let folder = self.validate(Position { book, note: None })?;
         move_without_replacing(
             &source,
             folder.join(format!("{}.md", checked_title(title)?)),
@@ -406,9 +581,12 @@ impl Library {
     }
     pub fn trash_note(&self) -> io::Result<PathBuf> {
         let source = self.checked_note()?;
-        let dir = self.trash()?.join(&self.book().name);
-        ensure_dir(&dir)?;
-        let title = &self.note_at(self.selected).unwrap().title;
+        let mut dir = self.trash()?;
+        for part in Path::new(&self.book().name).components() {
+            dir.push(part);
+            ensure_dir(&dir)?;
+        }
+        let title = self.note_at(self.selected).unwrap().stem();
         move_without_replacing(&source, unique_path(&dir, title, ".md")?)
     }
 }
@@ -458,7 +636,7 @@ pub(crate) mod tests {
         let renamed = lib.rename_book("새 프로젝트").unwrap();
         assert!(!two.exists());
         let lib = lib.reload(&renamed).unwrap();
-        lib.remember(View::Styled).unwrap();
+        lib.remember(View::Styled, [0; 2]).unwrap();
         let (restored, view) = Library::open(&data.0).unwrap();
         assert_eq!(view, View::Styled);
         assert_eq!(restored.current(), renamed);
@@ -474,6 +652,38 @@ pub(crate) mod tests {
         empty.remove_book().unwrap();
         assert!(!empty.folder().exists());
         assert!(Library::open(&data.0).unwrap().0.remove_book().is_err());
+    }
+
+    #[test]
+    fn nested_books_preserve_paths_selection_and_search_across_renames() {
+        let data = Scratch::new();
+        let (lib, _) = Library::open(&data.0).unwrap();
+        let root = lib.folder();
+        let child = lib.create_child("하위").unwrap();
+        assert!(lib.create_child("../밖").is_err());
+        let lib = lib.reload(&child).unwrap();
+        let sub = lib.create_child("자료").unwrap();
+        let lib = lib.reload(&sub).unwrap();
+        let path = lib.create_note("요약", "한글 KEYword 검색", false).unwrap();
+        fs::write(sub.join("손상.md"), b"bad\0file\0").unwrap();
+        let mut lib = lib.reload(&root).unwrap();
+        assert!(lib.remove_book().is_err());
+        lib.filter("keyword");
+        assert_eq!(lib.visible.len(), 1);
+        lib.selected = lib.visible[0];
+        assert_eq!(lib.current(), path);
+        let renamed = lib.rename_book("참고").unwrap();
+        assert_eq!(renamed, child.join("참고").join("요약.md"));
+        let lib = lib.reload(&renamed).unwrap();
+        lib.remember(View::Write, [210, 260]).unwrap();
+        let (lib, _) = Library::open(&data.0).unwrap();
+        assert_eq!(lib.current(), renamed);
+        assert_eq!(lib.widths, [210, 260]);
+        assert_eq!(lib.book().leaf(), "참고");
+        assert!(lib
+            .trash_note()
+            .unwrap()
+            .ends_with(r"기본 노트북\하위\참고\요약.md"));
     }
 
     #[test]
@@ -515,12 +725,10 @@ pub(crate) mod tests {
         lib.create_book("새 노트북").unwrap();
         assert_eq!(lib.suggested_book().unwrap(), "새 노트북 (2)");
         let first = lib.create_note("새 노트", "원문", false).unwrap();
-        assert_eq!(lib.suggested_note().unwrap(), "새 노트 (2)");
         let copy = lib.create_note("CON", "사본", true).unwrap();
         assert_eq!(copy.file_name().unwrap(), "새 노트 (2).md");
         assert_eq!(fs::read_to_string(first).unwrap(), "원문");
         assert_eq!(fs::read_to_string(copy).unwrap(), "사본");
-        assert_eq!(lib.suggested_note().unwrap(), "새 노트 (3)");
     }
 
     #[test]
@@ -533,6 +741,7 @@ pub(crate) mod tests {
             serde_json::to_vec(&Bookmark {
                 selected: outside.clone(),
                 view: View::Preview,
+                widths: [0; 2],
             })
             .unwrap(),
         )

@@ -76,8 +76,10 @@ pub struct Row {
 
 #[derive(Default, Clone)]
 pub struct NotebookView {
+    pub widths: [i32; 2],
     pub book: String,
     pub book_empty: bool,
+    pub has_children: bool,
     pub note: Option<String>,
     pub books: std::rc::Rc<Vec<Row>>,
     pub notes: std::rc::Rc<Vec<Row>>,
@@ -136,6 +138,7 @@ pub struct Panes {
     pub note_list: Rect,
     pub filter: Rect,
     pub heading: Rect,
+    pub title_field: Rect,
 }
 
 #[derive(Default)]
@@ -416,8 +419,21 @@ impl Layout {
         let wide = !view.collapsed && full.w >= p(860);
         let mut header = Rect::new(0, full.y, full.w, height);
         if wide {
-            let bw = (full.w / 6).clamp(p(172), p(214));
-            let nw = (full.w / 5).clamp(p(194), p(262));
+            let preferred = |i: usize, default| {
+                if view.widths[i] <= 0 {
+                    default
+                } else {
+                    p(view.widths[i].min(4096))
+                }
+            };
+            let available = full.w - p(380);
+            let bw =
+                preferred(0, (full.w / 6).clamp(p(172), p(214))).clamp(p(156), available - p(190));
+            let nw = preferred(1, (full.w / 5).clamp(p(194), p(262))).clamp(p(190), available - bw);
+            let grip = p(4);
+            for (cmd, x) in [(Cmd::BooksDivider, bw), (Cmd::NotesDivider, bw + nw)] {
+                self.add(cmd, Rect::new(x - grip, full.y, 2 * grip, full.h));
+            }
             let books = Rect::new(0, full.y, bw, full.h);
             let notes = Rect::new(bw, full.y, nw, full.h);
             self.panes.books = books;
@@ -432,7 +448,8 @@ impl Layout {
                 Rect::new(bw - p(40), y, p(32), p(32)),
             );
             let footer = full.bottom() - p(45);
-            self.panes.book_list = Rect::new(0, full.y + height, bw - 1, footer - full.y - height);
+            self.panes.book_list =
+                Rect::new(0, full.y + height, bw - grip, footer - full.y - height);
             self.add(
                 Cmd::Library(Lib::OpenFolder),
                 Rect::new(p(9), footer + p(5), bw - p(58), p(34)),
@@ -456,21 +473,19 @@ impl Layout {
                 );
             }
             let start = field.bottom() + p(10);
-            self.panes.note_list = Rect::new(notes.x, start, nw - 1, full.bottom() - start);
+            self.panes.note_list =
+                Rect::new(notes.x + grip, start, nw - 2 * grip, full.bottom() - start);
             header.x = notes.right();
             header.w = full.w - header.x;
             if view.note.is_some() {
-                self.add(
-                    Cmd::Library(Lib::RenameNote),
-                    Rect::new(
-                        header.x + p(14),
-                        header.y + p(8),
-                        header.w - p(182),
-                        height - p(16),
-                    ),
-                );
+                self.panes.title_field =
+                    Rect::new(header.x + p(15), header.y + p(10), header.w - p(180), p(36));
             }
         } else {
+            if view.note.is_some() {
+                self.panes.title_field = Rect::new(p(12), header.bottom(), full.w - p(24), p(34));
+                header.h += p(38);
+            }
             // Keep both selectors reachable in snapped windows.
             let first = p(12);
             let gap = p(6);
@@ -507,7 +522,7 @@ impl Layout {
             header.x,
             header.bottom(),
             header.w,
-            (full.h - height).max(1),
+            (full.h - header.h).max(1),
         )
     }
 
@@ -694,6 +709,26 @@ mod tests {
                 assert_eq!(l.preview, Rect::default());
             }
         }
+    }
+
+    #[test]
+    fn sidebar_grips_resize_independently_and_leave_room_for_editor() {
+        let mut d = Display {
+            pro: Some(NotebookView {
+                widths: [211, 275],
+                note: Some("제목".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let l = Layout::build(1120, 650, Scale(96), &d);
+        assert_eq!(l.hit(211, 260), Some(Cmd::BooksDivider));
+        assert_eq!(l.hit(486, 260), Some(Cmd::NotesDivider));
+        d.pro.as_mut().unwrap().widths = [i32::MAX, i32::MAX];
+        let l = Layout::build(860, 500, Scale(96), &d);
+        assert!(l.body.w >= 380 && l.panes.title_field.w > 0);
+        assert!(l.panes.book_list.right() < l.panes.books.right());
+        assert!(l.panes.note_list.right() < l.panes.notes.right());
     }
 
     #[test]

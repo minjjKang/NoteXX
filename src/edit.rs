@@ -420,6 +420,22 @@ impl Edit {
             self.send(EM_SHOWSCROLLBAR, SB_HORZ as usize, 0);
         }
     }
+    pub fn prefix(self) -> String {
+        let mut buf = [0u16; 1024];
+        let args = GetText {
+            size: std::mem::size_of_val(&buf) as u32,
+            flags: 0,
+            codepage: 1200,
+            default_char: null(),
+            used_default_char: null_mut(),
+        };
+        let got = self.send(
+            EM_GETTEXTEX,
+            (&args as *const GetText) as usize,
+            buf.as_mut_ptr() as isize,
+        );
+        String::from_utf16_lossy(&buf[..got.clamp(0, 1023) as usize])
+    }
     pub fn first_line(self) -> String {
         let mut buf = [0u16; 80];
         buf[0] = buf.len() as u16;
