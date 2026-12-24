@@ -131,7 +131,7 @@ fn show(owner: HWND, card: Card<'_>) -> io::Result<(i32, String)> {
             GetDpiForSystem()
         } as i32);
         let p = |v| scale.px(v);
-        let colors = Palette::new(crate::frame::dark(owner));
+        let colors = crate::frame::palette(owner, crate::frame::dark(owner));
         let fonts = Fonts::new(scale);
         let mut bounds = RECT::default();
         if attached {

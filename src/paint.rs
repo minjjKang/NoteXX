@@ -2,7 +2,7 @@ mod library;
 mod switches;
 use crate::{
     accent::Accent,
-    command::{Cmd, Menu, Search, SettingsPage, View},
+    command::{Cmd, Menu, Mode, Search, SettingsPage, View},
     document::wide,
     layout::{Display, Layout, Rect, Scale, TabTarget},
     markdown::Mark,
@@ -37,7 +37,16 @@ pub struct Palette {
 }
 impl Palette {
     pub fn new(dark: bool) -> Self {
-        let colors = crate::accent::colors(dark);
+        Self::with_colors(dark, crate::accent::colors(dark))
+    }
+    pub fn for_display(d: &Display) -> Self {
+        Self::with_colors(
+            d.dark,
+            d.applied_accent
+                .unwrap_or_else(|| crate::accent::colors(d.dark)),
+        )
+    }
+    fn with_colors(dark: bool, colors: crate::accent::Colors) -> Self {
         if dark {
             Self {
                 ink: rgb(0xeff2f4),
@@ -235,7 +244,7 @@ pub unsafe fn scene(
     SelectObject(dc, GetStockObject(DC_BRUSH));
     let canvas = Canvas {
         dc,
-        colors: Palette::new(ui.display.dark),
+        colors: Palette::for_display(ui.display),
         ui,
     };
     if overlay {
@@ -507,7 +516,18 @@ impl Canvas<'_> {
         }
         self.text(
             Rect::new(first.x, back.y, first.w - p(120), back.h),
-            d.page.label(),
+            match (d.page, d.view_target) {
+                (SettingsPage::Fonts, Some(Mode::Light)) => "글꼴 · Light",
+                (SettingsPage::Fonts, Some(Mode::Pro)) => "글꼴 · Pro",
+                (SettingsPage::Fonts, None) => "글꼴 · 둘 다",
+                (SettingsPage::View, None) if d.settings.light != d.settings.pro => {
+                    match d.mode() {
+                        Mode::Light => "보기 · Light 기준 표시",
+                        Mode::Pro => "보기 · Pro 기준 표시",
+                    }
+                }
+                _ => d.page.label(),
+            },
             f.title,
             c.ink,
             DT_LEFT,
@@ -518,7 +538,8 @@ impl Canvas<'_> {
         }
         for (&cmd, &r) in d.page.rows().iter().zip(&l.cards) {
             let (glyph, title, hint) = match cmd {
-                Cmd::Theme(_) => ("\u{e790}", "앱 테마", "모든 창에 적용됩니다."),
+                Cmd::ViewTarget(_) => ("\u{e7f4}", "적용 대상", "변경할 모드를 선택합니다."),
+                Cmd::Theme(_) => ("\u{e790}", "앱 테마", "창의 밝기를 선택합니다."),
                 Cmd::Accent(_) => ("\u{e771}", "포인트 색상", "배경에 맞춰 밝기를 조절합니다."),
                 Cmd::Settings(_) => ("\u{e8d2}", "글꼴", "편집기의 글꼴과 크기를 변경합니다."),
                 Cmd::Wrap => (
@@ -581,7 +602,7 @@ impl Canvas<'_> {
                 c.ink,
             );
             let right = match cmd {
-                Cmd::Theme(_) | Cmd::Accent(_) => {
+                Cmd::ViewTarget(_) | Cmd::Theme(_) | Cmd::Accent(_) => {
                     let a = l.button(cmd).unwrap();
                     self.round(
                         Rect::new(a.x - p(3), a.y - p(3), 3 * a.w + p(6), a.h + p(6)),
@@ -591,7 +612,7 @@ impl Canvas<'_> {
                     a.x - p(14)
                 }
                 Cmd::Settings(_) => {
-                    let font = d.settings.font;
+                    let font = d.target_view().font;
                     let label = format!("{}  ·  {} pt", font.name(), font.size);
                     let width = p(192).min(r.w / 2);
                     self.text(
@@ -645,7 +666,7 @@ impl Canvas<'_> {
     fn font_settings(&self) {
         let ui = self.ui;
         let (l, f, c, p) = (ui.layout, ui.fonts, self.colors, |i| self.px(i));
-        let font = ui.display.settings.font;
+        let font = ui.display.target_view().font;
         for &card in &l.cards {
             self.round(card, 5, c.line);
             self.round(
@@ -902,7 +923,7 @@ impl Canvas<'_> {
                 );
             }
             Cmd::FontFamily | Cmd::FontStyle | Cmd::FontSize => {
-                let font = d.settings.font;
+                let font = d.target_view().font;
                 self.round(r, 5, if hot { c.accent } else { c.line });
                 self.round(r.inset(1, 1), 5, if pressed { bg } else { c.field });
                 self.rect(
@@ -992,8 +1013,24 @@ impl Canvas<'_> {
                     self.rect(Rect::new(r.x, r.y + p(7), 1, r.h - p(14)), c.line);
                 }
             }
+            Cmd::ViewTarget(target) => {
+                if d.view_target == target {
+                    self.round(r, 5, c.selected);
+                    ink = c.accent;
+                }
+                self.center(
+                    r,
+                    match target {
+                        Some(Mode::Light) => "Light",
+                        Some(Mode::Pro) => "Pro",
+                        None => "둘 다",
+                    },
+                    f.text,
+                    ink,
+                );
+            }
             Cmd::Accent(mode) => {
-                if d.settings.accent == mode {
+                if d.target_view().accent == mode {
                     self.round(r, 5, c.selected);
                     ink = c.accent;
                 }
@@ -1005,7 +1042,7 @@ impl Canvas<'_> {
                 self.center(r, label, f.text, ink);
             }
             Cmd::Theme(theme) => {
-                if d.settings.theme == theme {
+                if d.target_view().theme == theme {
                     self.round(r, 5, c.selected);
                     ink = c.accent;
                 }

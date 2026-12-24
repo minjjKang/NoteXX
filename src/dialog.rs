@@ -372,7 +372,7 @@ pub fn menu(
                 );
                 m.sep();
             }
-            m.check("자동 줄 바꿈(&W)\tAlt+Z", Cmd::Wrap, d.settings.wrap);
+            m.check("자동 줄 바꿈(&W)\tAlt+Z", Cmd::Wrap, d.current_view().wrap);
             m.item("확대\tCtrl++", Cmd::Zoom(10));
             m.item("축소\tCtrl+-", Cmd::Zoom(-10));
             m.item("기본 배율\tCtrl+0", Cmd::ZoomTo(100));

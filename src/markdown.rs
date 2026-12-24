@@ -208,10 +208,22 @@ pub struct Rendered {
 
 #[cfg(test)]
 pub fn render(markdown: &str, dark: bool, width_twips: i32) -> Rendered {
-    render_with_font(markdown, dark, width_twips, Font::default())
+    render_with_font(
+        markdown,
+        dark,
+        width_twips,
+        Font::default(),
+        crate::accent::colors(dark),
+    )
 }
 
-pub fn render_with_font(markdown: &str, dark: bool, width_twips: i32, font: Font) -> Rendered {
+pub fn render_with_font(
+    markdown: &str,
+    dark: bool,
+    width_twips: i32,
+    font: Font,
+    colors: crate::accent::Colors,
+) -> Rendered {
     let mut out = String::with_capacity(markdown.len().saturating_add(1024));
     out.push_str(r"{\rtf1\ansi\ansicpg1252\deff0\uc1{\fonttbl{\f0\fnil\fcharset1 ");
     // Font names in legacy RTF headers are code-page dependent. The
@@ -230,7 +242,6 @@ pub fn render_with_font(markdown: &str, dark: bool, width_twips: i32, font: Font
     if font.style.italic() {
         base.push_str(r"\i");
     }
-    let colors = crate::accent::colors(dark);
     let colors = if dark {
         [
             0xf1f2f4,
@@ -497,9 +508,13 @@ mod tests {
     #[test]
     fn preview_uses_the_selected_accent_in_rgb_order() {
         use crate::accent::{self, Accent};
-        accent::refresh(Accent::Custom, 0x820022);
-        let preview = render("# 제목", false, 3000);
-        accent::refresh(Accent::NoteXX, 0);
+        let preview = render_with_font(
+            "# 제목",
+            false,
+            3000,
+            Font::default(),
+            accent::resolve(Accent::Custom, 0x820022, false),
+        );
         assert!(preview.rtf.contains(r"\red130\green0\blue34;"));
     }
 

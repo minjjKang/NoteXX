@@ -324,11 +324,12 @@ impl Window {
         stamp: Option<Stamp>,
     ) -> io::Result<Tab> {
         let cfg = self.frame.screen.borrow().settings;
+        let view = cfg.view(self.mode());
         let dark = self.frame.screen.borrow().dark;
-        let c = Palette::new(dark);
+        let c = Palette::for_display(&self.frame.screen.borrow());
         let (edit, host) = self.frame.create_editor()?;
-        edit.palette(dark, c.paper, c.ink, Some(cfg.font));
-        edit.wrap(cfg.wrap);
+        edit.palette(dark, c.paper, c.ink, Some(view.font));
+        edit.wrap(view.wrap);
         edit.spacing();
         if let Err(e) = edit.set_source(&source) {
             unsafe { DestroyWindow(host) };
@@ -744,7 +745,7 @@ impl Window {
         if self.frame.preview.get().is_null() {
             let preview = Edit::create(self.hwnd(), true)?;
             let d = self.frame.screen.borrow();
-            let c = Palette::new(d.dark);
+            let c = Palette::for_display(&d);
             preview.palette(d.dark, c.paper, c.ink, None);
             preview.zoom(d.settings.zoom);
             self.frame.set_preview(preview);
@@ -793,8 +794,8 @@ impl Window {
     fn style_source(&self, styled: bool) -> io::Result<()> {
         let ed = self.source();
         let d = self.frame.screen.borrow();
-        let colors = Palette::new(d.dark);
-        let font = d.settings.font;
+        let colors = Palette::for_display(&d);
+        let font = d.current_view().font;
         drop(d);
         let source = if styled {
             Some(if ed.len() <= PREVIEW_LIMIT {
@@ -847,7 +848,10 @@ impl Window {
         let d = self.frame.screen.borrow();
         let dark = d.dark;
         let zoom = d.settings.zoom;
-        let font = d.settings.font;
+        let font = d.current_view().font;
+        let colors = d
+            .applied_accent
+            .unwrap_or_else(|| crate::accent::colors(dark));
         drop(d);
         let preview = Edit(self.frame.preview.get());
         let rtf = if self.source().len() > PREVIEW_LIMIT {
@@ -856,9 +860,10 @@ impl Window {
                 dark,
                 twips,
                 font,
+                colors,
             )
         } else {
-            markdown::render_with_font(&self.source().text()?, dark, twips, font)
+            markdown::render_with_font(&self.source().text()?, dark, twips, font, colors)
         };
         let position = if reset {
             self.tabs[self.active].read_position.get()
@@ -994,24 +999,26 @@ impl Window {
     pub fn preferences(&self, cfg: Settings, dark: bool) -> io::Result<()> {
         self.remember_positions();
         let mut d = self.frame.screen.borrow_mut();
-        let old = d.settings;
+        let old_zoom = d.settings.zoom;
+        let old = d.current_view();
+        let view = cfg.view(d.mode());
         let theme_changed = d.dark != dark;
-        let accent = Some(crate::accent::colors(dark));
+        let accent = Some(crate::accent::resolve(view.accent, view.custom_color, dark));
         let accent_changed = d.applied_accent != accent;
         d.applied_accent = accent;
         d.settings = cfg;
         d.dark = dark;
+        let palette = Palette::for_display(&d);
         drop(d);
-        let palette = Palette::new(dark);
         for tab in &self.tabs {
-            if theme_changed || old.font != cfg.font {
+            if theme_changed || old.font != view.font {
                 tab.edit
-                    .palette(dark, palette.paper, palette.ink, Some(cfg.font));
+                    .palette(dark, palette.paper, palette.ink, Some(view.font));
             }
-            if cfg.wrap != old.wrap {
-                tab.edit.wrap(cfg.wrap);
+            if view.wrap != old.wrap {
+                tab.edit.wrap(view.wrap);
             }
-            if cfg.zoom != old.zoom {
+            if cfg.zoom != old_zoom {
                 tab.edit.zoom(cfg.zoom);
             }
         }
@@ -1020,7 +1027,7 @@ impl Window {
             if theme_changed {
                 preview.palette(dark, palette.paper, palette.ink, None);
             }
-            if cfg.zoom != old.zoom {
+            if cfg.zoom != old_zoom {
                 preview.zoom(cfg.zoom);
             }
         }
@@ -1028,7 +1035,7 @@ impl Window {
             self.frame.theme();
         }
         self.frame.reflow();
-        if theme_changed || accent_changed || old.font != cfg.font || old.zoom != cfg.zoom {
+        if theme_changed || accent_changed || old.font != view.font || old_zoom != cfg.zoom {
             self.render(false)?;
         }
         if !self.panel() {
@@ -1545,7 +1552,10 @@ pub(crate) mod tests {
                 style: Style::Italic,
             };
             let cfg = Settings {
-                font,
+                pro: crate::settings::ViewSettings {
+                    font,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             w.preferences(cfg, false).unwrap();
@@ -1593,7 +1603,7 @@ pub(crate) mod tests {
         pro.set_view(View::Split).unwrap();
         let preview = Edit(pro.frame.preview.get());
         assert_eq!(preview.font_for_test().0, "Consolas");
-        let cfg = Settings {
+        let view = crate::settings::ViewSettings {
             font: Font {
                 face: family("Segoe UI").unwrap(),
                 size: 21,
@@ -1601,8 +1611,19 @@ pub(crate) mod tests {
             },
             ..Default::default()
         };
-        w.preferences(cfg, cfg.theme.dark()).unwrap();
-        pro.preferences(cfg, cfg.theme.dark()).unwrap();
+        let mut cfg = Settings::default();
+        cfg.update_view(Some(Mode::Pro), |v| *v = view);
+        w.preferences(cfg, cfg.light.theme.dark()).unwrap();
+        pro.preferences(cfg, cfg.pro.theme.dark()).unwrap();
+        assert_eq!(first.font_for_test().0, "Consolas");
+        assert_eq!(pro.source().font_for_test().0, "Segoe UI");
+        let cfg = Settings {
+            light: view,
+            pro: view,
+            ..Default::default()
+        };
+        w.preferences(cfg, cfg.light.theme.dark()).unwrap();
+        pro.preferences(cfg, cfg.pro.theme.dark()).unwrap();
         for ed in [first, second, pro.source()] {
             assert_eq!(ed.font_for_test(), ("Segoe UI".to_owned(), 420, 3));
         }
@@ -1617,7 +1638,7 @@ pub(crate) mod tests {
         w.blank().unwrap();
         assert_eq!(w.source().font_for_test(), ("Segoe UI".to_owned(), 420, 3));
         assert!(!w.source().modified());
-        w.preferences(Settings::default(), cfg.theme.dark())
+        w.preferences(Settings::default(), cfg.light.theme.dark())
             .unwrap();
         for ed in [first, second, w.source()] {
             assert_eq!(ed.font_for_test(), ("Consolas".to_owned(), 260, 0));
@@ -1697,11 +1718,20 @@ pub(crate) mod tests {
         assert!(lines() > 1);
         assert!(!horizontal());
         other
-            .preferences(Settings { wrap: false, ..cfg }, cfg.theme.dark())
+            .preferences(
+                Settings {
+                    light: crate::settings::ViewSettings {
+                        wrap: false,
+                        ..cfg.light
+                    },
+                    ..cfg
+                },
+                cfg.light.theme.dark(),
+            )
             .unwrap();
         assert_eq!(lines(), 1);
         assert!(horizontal());
-        other.preferences(cfg, cfg.theme.dark()).unwrap();
+        other.preferences(cfg, cfg.light.theme.dark()).unwrap();
         assert!(lines() > 1);
         assert!(!horizontal());
     }
@@ -1916,7 +1946,7 @@ pub(crate) mod tests {
         let read = preview.top_character();
         assert!(read > 0);
         w.toggle_panel().unwrap();
-        w.preferences(Settings::default(), !Settings::default().theme.dark())
+        w.preferences(Settings::default(), !Settings::default().light.theme.dark())
             .unwrap();
         w.toggle_panel().unwrap();
         assert_eq!(source.top_character(), pos);
@@ -1963,7 +1993,10 @@ pub(crate) mod tests {
         w.preferences(
             Settings {
                 zoom: 125,
-                wrap: false,
+                light: crate::settings::ViewSettings {
+                    wrap: false,
+                    ..config.light
+                },
                 ..config
             },
             true,

@@ -79,7 +79,17 @@ unsafe fn place_children(moves: &[(HWND, Rect, SET_WINDOW_POS_FLAGS)]) {
 pub fn dark(hwnd: HWND) -> bool {
     FRAMES
         .with(|frames| frames.borrow().get(&hwnd).map(|f| f.screen.borrow().dark))
-        .unwrap_or_else(|| Settings::load().theme.dark())
+        .unwrap_or_else(|| Settings::load().light.theme.dark())
+}
+
+pub fn palette(hwnd: HWND, dark: bool) -> Palette {
+    FRAMES.with(|frames| {
+        frames
+            .borrow()
+            .get(&hwnd)
+            .map(|f| Palette::for_display(&f.screen.borrow()))
+            .unwrap_or_else(|| Palette::new(dark))
+    })
 }
 
 pub fn register() -> io::Result<()> {
@@ -264,14 +274,20 @@ impl Frame {
                 SendMessageW(tips, TTM_SETDELAYTIME, TTDT_INITIAL as usize, 520);
                 SendMessageW(tips, TTM_SETMAXTIPWIDTH, 0, scale.px(650) as isize);
             }
-            let dark = cfg.theme.dark();
+            let view = cfg.view(mode);
+            let dark = view.theme.dark();
             let frame = Rc::new(Self {
                 hwnd,
                 screen: RefCell::new(Display {
                     settings: cfg,
                     pro: sidebar.as_ref().map(|_| Default::default()),
                     dark,
-                    applied_accent: Some(crate::accent::colors(dark)),
+                    view_target: Some(mode),
+                    applied_accent: Some(crate::accent::resolve(
+                        view.accent,
+                        view.custom_color,
+                        dark,
+                    )),
                     split: 500,
                     ..Default::default()
                 }),
@@ -490,7 +506,7 @@ impl Frame {
                     let (dark, font) = self
                         .screen
                         .try_borrow()
-                        .map(|d| (d.dark, d.settings.font))
+                        .map(|d| (d.dark, d.current_view().font))
                         .unwrap_or_default();
                     columns.paint(ed, dark, font);
                     return Some(0);
@@ -712,7 +728,8 @@ impl Frame {
                 }
             }
             let editor = self.editor.get();
-            if !editor.is_null() && layout.editor.w > 0 && self.screen.borrow().settings.wrap {
+            if !editor.is_null() && layout.editor.w > 0 && self.screen.borrow().current_view().wrap
+            {
                 Edit(editor).hide_horizontal_bar();
             }
             if let Some(sbar) = &self.sidebar {
@@ -864,7 +881,8 @@ impl Frame {
                 if panel {
                     matches!(
                         cmd,
-                        Cmd::Theme(_)
+                        Cmd::ViewTarget(_)
+                            | Cmd::Theme(_)
                             | Cmd::Accent(_)
                             | Cmd::Wrap
                             | Cmd::Background
@@ -1429,7 +1447,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
         WM_CTLCOLORLISTBOX if frame.sidebar.is_some() => {
-            let colors = Palette::new(frame.screen.borrow().dark);
+            let colors = Palette::for_display(&frame.screen.borrow());
             let background = if frame
                 .sidebar
                 .as_ref()
@@ -1444,7 +1462,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             return GetStockObject(DC_BRUSH) as isize;
         }
         WM_CTLCOLOREDIT if frame.is_field(lp as HWND) => {
-            let palette = Palette::new(frame.screen.borrow().dark);
+            let palette = Palette::for_display(&frame.screen.borrow());
             let dc = wp as HDC;
             SetTextColor(dc, palette.ink);
             let background = frame.field_background(lp as HWND, palette);

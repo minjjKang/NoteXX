@@ -110,6 +110,7 @@ pub enum Cmd {
     Show(Menu),
     Panel,
     Back,
+    ViewTarget(Option<Mode>),
     Theme(Theme),
     Accent(crate::accent::Accent),
     Settings(SettingsPage),

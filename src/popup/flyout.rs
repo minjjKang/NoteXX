@@ -503,7 +503,7 @@ pub(super) fn track(
             menu,
             layout,
             fonts,
-            colors: Palette::new(dark),
+            colors: crate::frame::palette(owner, dark),
             hot: Cell::new(None),
             down: Cell::new(None),
             offset: Cell::new(offset),

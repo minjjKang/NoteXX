@@ -78,7 +78,7 @@ impl App {
         edit::load_library()?;
         frame::register()?;
         let prefs = Settings::load();
-        accent::refresh(prefs.accent, prefs.custom_color);
+        accent::refresh_system();
         resident.set_tray(prefs.background);
         let mut app = Self::new(resident, prefs, session::path()?);
         let hidden = launch.mode == Mode::Light
@@ -370,11 +370,13 @@ impl App {
             match event {
                 Event::Launch(request) => self.launch(request)?,
                 Event::SystemTheme => {
-                    let changed = self.prefs.accent == Accent::System
-                        && accent::refresh(self.prefs.accent, self.prefs.custom_color);
-                    let dark = self.prefs.theme.dark();
+                    let changed = accent::refresh_system();
                     for w in &self.windows {
-                        if changed || w.frame.screen.borrow().dark != dark {
+                        let view = self.prefs.view(w.mode());
+                        let dark = view.theme.dark();
+                        if (changed && view.accent == Accent::System)
+                            || w.frame.screen.borrow().dark != dark
+                        {
                             w.preferences(self.prefs, dark)?;
                         }
                     }
@@ -416,7 +418,7 @@ impl App {
                 }
                 Event::Command(cmd) => self.resident_command(cmd)?,
                 Event::TrayMenu => {
-                    if let Some(cmd) = dialog::tray(hwnd, self.prefs.theme.dark()) {
+                    if let Some(cmd) = dialog::tray(hwnd, self.prefs.light.theme.dark()) {
                         self.resident_command(cmd)?;
                     }
                 }
@@ -532,7 +534,7 @@ impl App {
                 if let Some(cmd) = dialog::tab(
                     hwnd,
                     pt,
-                    self.prefs.theme.dark(),
+                    self.prefs.light.theme.dark(),
                     self.windows[i].count() > 1,
                 ) {
                     event::invoke(hwnd, cmd);
@@ -540,9 +542,14 @@ impl App {
             }
             Event::Context(pt) => {
                 let (ed, ro) = window.target();
-                if let Some(cmd) =
-                    dialog::context(hwnd, pt, ed, ro, self.prefs.theme.dark(), window.mode())
-                {
+                if let Some(cmd) = dialog::context(
+                    hwnd,
+                    pt,
+                    ed,
+                    ro,
+                    self.prefs.view(window.mode()).theme.dark(),
+                    window.mode(),
+                ) {
                     event::invoke(hwnd, cmd);
                 }
             }
@@ -696,7 +703,8 @@ impl App {
                     event::invoke(hwnd, next);
                 }
             }
-            Cmd::Theme(_)
+            Cmd::ViewTarget(_)
+            | Cmd::Theme(_)
             | Cmd::Accent(_)
             | Cmd::Wrap
             | Cmd::Background
@@ -863,44 +871,66 @@ impl App {
         Ok(())
     }
     fn change_settings(&mut self, i: usize, cmd: Cmd) -> io::Result<()> {
+        let window = &self.windows[i];
+        let frame = &window.frame;
+        let d = frame.screen.borrow();
+        let target = if d.panel {
+            d.view_target
+        } else {
+            Some(window.mode())
+        };
+        let view = self.prefs.view(target.unwrap_or(window.mode()));
+        let dark = d.dark;
+        drop(d);
         match cmd {
+            Cmd::ViewTarget(target) => {
+                let mut d = frame.screen.borrow_mut();
+                d.view_target = target;
+                d.motion = None;
+                drop(d);
+                frame.invalidate();
+                return Ok(());
+            }
             Cmd::FontFamily | Cmd::FontStyle | Cmd::FontSize => {
-                let frame = &self.windows[i].frame;
-                let Some(font) = dialog::font_choice(
-                    frame.hwnd,
-                    frame.menu_point(cmd),
-                    cmd,
-                    self.prefs.font,
-                    self.prefs.theme.dark(),
-                ) else {
+                let Some(font) =
+                    dialog::font_choice(frame.hwnd, frame.menu_point(cmd), cmd, view.font, dark)
+                else {
                     return Ok(());
                 };
-                self.prefs.font = font;
+                self.prefs.update_view(target, |v| match cmd {
+                    Cmd::FontFamily => v.font.face = font.face,
+                    Cmd::FontStyle => v.font.style = font.style,
+                    _ => v.font.size = font.size,
+                });
             }
             Cmd::FontStep(delta) => {
-                self.prefs.font.size = self
-                    .prefs
+                let size = view
                     .font
                     .size
                     .saturating_add_signed(delta)
                     .clamp(MIN_SIZE, MAX_SIZE);
+                self.prefs.update_view(target, |v| v.font.size = size);
             }
-            Cmd::FontReset => self.prefs.font = Font::default(),
-            Cmd::Theme(theme) => self.prefs.theme = theme,
+            Cmd::FontReset => self.prefs.update_view(target, |v| v.font = Font::default()),
+            Cmd::Theme(theme) => self.prefs.update_view(target, |v| v.theme = theme),
             Cmd::Accent(mode) => {
-                if mode == Accent::Custom {
-                    let Some(color) =
-                        dialog::choose_color(self.windows[i].frame.hwnd, self.prefs.custom_color)?
-                    else {
+                let custom = if mode == Accent::Custom {
+                    let Some(color) = dialog::choose_color(frame.hwnd, view.custom_color)? else {
                         return Ok(());
                     };
-                    self.prefs.custom_color = color;
-                }
-                self.prefs.accent = mode;
-                accent::refresh(mode, self.prefs.custom_color);
+                    Some(color)
+                } else {
+                    None
+                };
+                self.prefs.update_view(target, |v| {
+                    v.accent = mode;
+                    if let Some(color) = custom {
+                        v.custom_color = color;
+                    }
+                });
             }
             Cmd::Automatic => self.prefs.automatic = !self.prefs.automatic,
-            Cmd::Wrap => self.prefs.wrap = !self.prefs.wrap,
+            Cmd::Wrap => self.prefs.update_view(target, |v| v.wrap = !view.wrap),
             Cmd::Background => {
                 let enable = !self.prefs.background;
                 self.resident.set_tray(enable);
@@ -912,8 +942,8 @@ impl App {
 
             _ => return Ok(()),
         }
-        let dark = self.prefs.theme.dark();
         for w in &self.windows {
+            let dark = self.prefs.view(w.mode()).theme.dark();
             let old = w.frame.screen.borrow().switch(cmd);
             w.preferences(self.prefs, dark)?;
             if let Some(old) = old {

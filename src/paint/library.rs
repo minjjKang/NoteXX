@@ -18,7 +18,7 @@ pub fn draw_row(item: &DRAWITEMSTRUCT, ui: &PaintState<'_>, book: bool) {
         SelectObject(dc, GetStockObject(DC_BRUSH));
         saved
     };
-    let c = Palette::new(ui.display.dark);
+    let c = Palette::for_display(ui.display);
     let canvas = Canvas { dc, colors: c, ui };
     let p = |v| canvas.px(v);
     let r = item.rcItem;

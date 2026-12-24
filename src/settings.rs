@@ -1,4 +1,5 @@
 use crate::accent::Accent;
+use crate::command::Mode;
 use crate::document::{self, Stamp};
 use crate::font::{self, Font, Style, MAX_SIZE, MIN_SIZE};
 use std::{env, fs, io, path::PathBuf};
@@ -43,14 +44,94 @@ impl Theme {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Settings {
+pub struct ViewSettings {
     pub theme: Theme,
     pub accent: Accent,
     pub custom_color: u32,
     pub font: Font,
+    pub wrap: bool,
+}
+
+impl Default for ViewSettings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::System,
+            accent: Accent::System,
+            custom_color: 0x006f7b,
+            font: Font::default(),
+            wrap: true,
+        }
+    }
+}
+
+impl ViewSettings {
+    fn set(&mut self, name: &str, value: &str) {
+        match name {
+            "theme" => {
+                self.theme = match value.trim() {
+                    "dark" => Theme::Dark,
+                    "light" => Theme::Light,
+                    _ => Theme::System,
+                }
+            }
+            "accent" => {
+                self.accent = match value.trim() {
+                    "notexx" => Accent::NoteXX,
+                    "custom" => Accent::Custom,
+                    _ => Accent::System,
+                }
+            }
+            "custom_color" => {
+                let hex = value.trim();
+                if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    self.custom_color = u32::from_str_radix(hex, 16).unwrap();
+                }
+            }
+            "font" => {
+                if let Some(face) = font::family(value) {
+                    self.font.face = face;
+                }
+            }
+            "size" => {
+                self.font.size = value
+                    .parse::<i32>()
+                    .unwrap_or(self.font.size as i32)
+                    .clamp(MIN_SIZE as i32, MAX_SIZE as i32) as u8
+            }
+            "style" => {
+                self.font.style = Style::ALL
+                    .get(value.parse::<usize>().unwrap_or(0))
+                    .copied()
+                    .unwrap_or_default()
+            }
+            "wrap" => self.wrap = value.parse().unwrap_or(true),
+            _ => (),
+        }
+    }
+    fn serialize(self, prefix: &str) -> String {
+        format!(
+            "{prefix}theme={}\n{prefix}accent={}\n{prefix}custom_color={:06X}\n{prefix}font={}\n{prefix}size={}\n{prefix}style={}\n{prefix}wrap={}\n",
+            self.theme.name(),
+            match self.accent {
+                Accent::System => "system",
+                Accent::NoteXX => "notexx",
+                Accent::Custom => "custom",
+            },
+            self.custom_color,
+            self.font.name(),
+            self.font.size,
+            self.font.style as u8,
+            self.wrap,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    pub light: ViewSettings,
+    pub pro: ViewSettings,
     pub background: bool,
     pub automatic: bool,
-    pub wrap: bool,
     pub zoom: i32,
     pub width: i32,
     pub height: i32,
@@ -61,13 +142,10 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: Theme::System,
-            accent: Accent::System,
-            custom_color: 0x006f7b,
-            font: Font::default(),
+            light: ViewSettings::default(),
+            pro: ViewSettings::default(),
             background: true,
             automatic: true,
-            wrap: true,
             zoom: 100,
             width: 1040,
             height: 710,
@@ -78,6 +156,21 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn view(&self, mode: Mode) -> ViewSettings {
+        match mode {
+            Mode::Light => self.light,
+            Mode::Pro => self.pro,
+        }
+    }
+    pub fn update_view(&mut self, target: Option<Mode>, apply: impl Fn(&mut ViewSettings)) {
+        if target != Some(Mode::Pro) {
+            apply(&mut self.light);
+        }
+        if target != Some(Mode::Light) {
+            apply(&mut self.pro);
+        }
+    }
+
     fn path() -> io::Result<PathBuf> {
         let local = env::var_os("LOCALAPPDATA")
             .ok_or_else(|| io::Error::other("LOCALAPPDATA를 찾을 수 없습니다."))?;
@@ -103,71 +196,30 @@ impl Settings {
             let number =
                 |fallback: i32, min, max| value.parse::<i32>().unwrap_or(fallback).clamp(min, max);
             match name.trim() {
-                "theme" => {
-                    cfg.theme = match value.trim() {
-                        "dark" => Theme::Dark,
-                        "light" => Theme::Light,
-                        _ => Theme::System,
-                    }
-                }
-                "accent" => {
-                    cfg.accent = match value.trim() {
-                        "notexx" => Accent::NoteXX,
-                        "custom" => Accent::Custom,
-                        _ => Accent::System,
-                    }
-                }
-                "custom_color" => {
-                    let hex = value.trim();
-                    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-                        cfg.custom_color = u32::from_str_radix(hex, 16).unwrap();
-                    }
-                }
                 "automatic" => cfg.automatic = value.parse().unwrap_or(true),
                 "background" => cfg.background = value.parse().unwrap_or(true),
-                "font" => {
-                    if let Some(face) = font::family(value) {
-                        cfg.font.face = face;
-                    }
-                }
-                "size" => {
-                    cfg.font.size =
-                        number(cfg.font.size as i32, MIN_SIZE as i32, MAX_SIZE as i32) as u8
-                }
-                "style" => {
-                    cfg.font.style = Style::ALL
-                        .get(value.parse::<usize>().unwrap_or(0))
-                        .copied()
-                        .unwrap_or_default()
-                }
-                "wrap" => cfg.wrap = value.parse().unwrap_or(true),
                 "zoom" => cfg.zoom = number(100, 50, 300),
                 "width" => cfg.width = number(cfg.width, 500, 8192),
                 "height" => cfg.height = number(cfg.height, 320, 8192),
                 "pro_width" => cfg.pro_width = number(cfg.pro_width, 500, 8192),
                 "pro_height" => cfg.pro_height = number(cfg.pro_height, 330, 8192),
-                _ => (),
+                key => cfg.light.set(key, value),
+            }
+        }
+        // Older files have only the shared, unprefixed values.
+        cfg.pro = cfg.light;
+        for (key, value) in ini.lines().filter_map(|s| s.split_once('=')) {
+            if let Some(key) = key.trim().strip_prefix("pro_") {
+                cfg.pro.set(key, value);
             }
         }
         cfg
     }
     fn serialize(self) -> String {
         format!(
-            "theme={}\naccent={}\ncustom_color={:06X}\nfont={}\nsize={}\nstyle={}\nautomatic={}\nbackground={}\nwrap={}\nzoom={}\nwidth={}\nheight={}\npro_width={}\npro_height={}\n",
-            self.theme.name(),
-            match self.accent {
-                Accent::System => "system",
-                Accent::NoteXX => "notexx",
-                Accent::Custom => "custom",
-            },
-            self.custom_color,
-            self.font.name(),
-            self.font.size,
-            self.font.style as u8,
-            self.automatic,
-            self.background,
-            self.wrap,
-            self.zoom,
+            "{}{}automatic={}\nbackground={}\nzoom={}\nwidth={}\nheight={}\npro_width={}\npro_height={}\n",
+            self.light.serialize(""), self.pro.serialize("pro_"),
+            self.automatic, self.background, self.zoom,
             self.width,
             self.height,
             self.pro_width,
@@ -185,29 +237,53 @@ impl Settings {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_view_settings_split_and_round_trip_without_overwriting_other_options() {
+        let mut cfg = Settings::parse(
+            "theme=dark\naccent=custom\ncustom_color=123456\nsize=17\nwrap=false\n",
+        );
+        assert_eq!(cfg.light, cfg.pro);
+        cfg.update_view(Some(Mode::Light), |v| v.theme = Theme::Light);
+        cfg.update_view(Some(Mode::Pro), |v| {
+            v.custom_color = 0x654321;
+            v.font.size = 22;
+        });
+        cfg.update_view(None, |v| v.wrap = true);
+        assert!(cfg.light.wrap && cfg.pro.wrap);
+        assert_eq!(cfg.light.theme, Theme::Light);
+        assert_eq!(cfg.pro.theme, Theme::Dark);
+        assert_eq!(cfg.light.custom_color, 0x123456);
+        assert_eq!(cfg.light.font.size, 17);
+        assert_eq!(cfg.pro.font.size, 22);
+        assert_eq!(Settings::parse(&cfg.serialize()), cfg);
+    }
+
+    #[test]
     fn font_store_roundtrip_and_bad_values() {
         let cfg = Settings::parse("automatic=false\nfont=맑은 고딕\nsize=16\nstyle=3\n");
-        assert_eq!(cfg.font.name(), "맑은 고딕");
-        assert_eq!(cfg.font.size, 16);
-        assert_eq!(cfg.font.style, Style::BoldItalic);
+        assert_eq!(cfg.light.font.name(), "맑은 고딕");
+        assert_eq!(cfg.light.font.size, 16);
+        assert_eq!(cfg.light.font.style, Style::BoldItalic);
         assert_eq!(Settings::parse(&cfg.serialize()), cfg);
         let cfg = Settings::parse("font=@굴림\nsize=9999\nstyle=100\n");
-        assert_eq!(cfg.font.name(), "Consolas");
-        assert_eq!(cfg.font.size, MAX_SIZE);
-        assert_eq!(cfg.font.style, Style::Regular);
+        assert_eq!(cfg.light.font.name(), "Consolas");
+        assert_eq!(cfg.light.font.size, MAX_SIZE);
+        assert_eq!(cfg.light.font.style, Style::Regular);
     }
     #[test]
     fn accent_is_independent_of_theme() {
-        assert_eq!(Settings::parse("theme=dark").accent, Accent::System);
+        assert_eq!(Settings::parse("theme=dark").light.accent, Accent::System);
         assert_eq!(
             Settings::parse("accent=bad\ncustom_color=1234567"),
             Settings::default()
         );
         for accent in [Accent::System, Accent::NoteXX, Accent::Custom] {
             let cfg = Settings {
-                accent,
-                custom_color: 0x0012ab,
-                theme: Theme::Dark,
+                light: ViewSettings {
+                    accent,
+                    custom_color: 0x0012ab,
+                    theme: Theme::Dark,
+                    ..Default::default()
+                },
                 ..Settings::default()
             };
             assert_eq!(Settings::parse(&cfg.serialize()), cfg);
@@ -221,7 +297,7 @@ mod tests {
         assert_eq!(config.height, 8192);
         assert_eq!(config.width, Settings::default().width);
         assert!(!config.background);
-        assert_eq!(config.theme, Theme::Dark);
+        assert_eq!(config.light.theme, Theme::Dark);
         assert_eq!(Settings::parse(&config.serialize()), config);
         assert!(Settings::default().background);
     }

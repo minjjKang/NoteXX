@@ -145,6 +145,7 @@ impl SettingsPage {
         match self {
             Self::General => &[Cmd::Background, Cmd::NoteXXAlias, Cmd::Alias],
             Self::View => &[
+                Cmd::ViewTarget(Some(Mode::Light)),
                 Cmd::Theme(Theme::System),
                 Cmd::Accent(Accent::System),
                 Cmd::Settings(Self::Fonts),
@@ -172,6 +173,7 @@ pub struct Display {
     pub dark: bool,
     pub applied_accent: Option<crate::accent::Colors>,
     pub settings: Settings,
+    pub view_target: Option<Mode>,
     pub alias: bool,
     pub notexx_alias: bool,
     pub legacy_alias: bool,
@@ -185,9 +187,16 @@ pub struct Display {
 }
 
 impl Display {
+    pub fn current_view(&self) -> crate::settings::ViewSettings {
+        self.settings.view(self.mode())
+    }
+
+    pub fn target_view(&self) -> crate::settings::ViewSettings {
+        self.settings.view(self.view_target.unwrap_or(self.mode()))
+    }
     pub fn switch(&self, cmd: Cmd) -> Option<bool> {
         Some(match cmd {
-            Cmd::Wrap => self.settings.wrap,
+            Cmd::Wrap => self.target_view().wrap,
             Cmd::Background => self.settings.background,
             Cmd::NoteXXAlias => self.notexx_alias,
             Cmd::Alias => self.alias,
@@ -730,9 +739,11 @@ impl Layout {
             let card = Rect::new(x, first + i as i32 * pitch, w, pitch - p(4));
             self.cards.push(card);
             match cmd {
-                Cmd::Theme(_) | Cmd::Accent(_) => {
+                Cmd::ViewTarget(_) | Cmd::Theme(_) | Cmd::Accent(_) => {
                     let tw = p(76);
-                    let choices = if matches!(cmd, Cmd::Theme(_)) {
+                    let choices = if matches!(cmd, Cmd::ViewTarget(_)) {
+                        [Some(Mode::Light), Some(Mode::Pro), None].map(Cmd::ViewTarget)
+                    } else if matches!(cmd, Cmd::Theme(_)) {
                         [Theme::System, Theme::Light, Theme::Dark].map(Cmd::Theme)
                     } else {
                         [Accent::System, Accent::NoteXX, Accent::Custom].map(Cmd::Accent)
@@ -873,8 +884,8 @@ mod tests {
                             let r = l.button(Cmd::Accent(mode)).unwrap();
                             let margin = scale.px(3);
                             assert!(
-                                r.y - margin >= l.cards[1].y
-                                    && r.bottom() + margin <= l.cards[1].bottom()
+                                r.y - margin >= l.cards[2].y
+                                    && r.bottom() + margin <= l.cards[2].bottom()
                             );
                         }
                     }

@@ -35,16 +35,19 @@ pub fn colors(dark: bool) -> Colors {
     COLORS.get()[dark as usize]
 }
 
-pub fn refresh(mode: Accent, custom: u32) -> bool {
-    let pair = match mode {
-        Accent::NoteXX => None,
-        Accent::System => system_colors(),
-        Accent::Custom => Some([custom; 2]),
-    };
-    let next = pair.map_or(DEFAULT, |[light, dark]| {
+pub fn refresh_system() -> bool {
+    let next = system_colors().map_or(DEFAULT, |[light, dark]| {
         [adapt(light, false), adapt(dark, true)]
     });
     COLORS.replace(next) != next
+}
+
+pub fn resolve(mode: Accent, custom: u32, dark: bool) -> Colors {
+    match mode {
+        Accent::NoteXX => DEFAULT[dark as usize],
+        Accent::System => colors(dark),
+        Accent::Custom => adapt(custom, dark),
+    }
 }
 
 #[cfg(windows)]
@@ -123,12 +126,11 @@ mod tests {
     }
 
     #[test]
-    fn changing_modes_restores_the_original_palette() {
-        refresh(Accent::Custom, 0x820022);
-        assert_eq!(colors(false).accent, 0x820022);
-        assert!(!refresh(Accent::Custom, 0x820022));
-        assert!(refresh(Accent::NoteXX, 0x820022));
-        assert_eq!([colors(false), colors(true)], DEFAULT);
+    fn resolving_custom_colors_does_not_change_other_windows() {
+        let system = colors(false);
+        assert_eq!(resolve(Accent::Custom, 0x820022, false).accent, 0x820022);
+        assert_eq!(resolve(Accent::NoteXX, 0, false), DEFAULT[0]);
+        assert_eq!(colors(false), system);
     }
 
     #[cfg(windows)]

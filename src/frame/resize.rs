@@ -176,7 +176,7 @@ impl Frame {
                 if let Ok(mut columns) = self.columns.try_borrow_mut() {
                     if columns.count() != 0 {
                         let d = self.screen.borrow();
-                        columns.paint_rows(Edit(child), dc, d.dark, d.settings.font);
+                        columns.paint_rows(Edit(child), dc, d.dark, d.current_view().font);
                     }
                 }
             }
