@@ -7,7 +7,7 @@ use crate::{
     document::wide,
     edit::{self, Edit},
     event::{invoke, queue, Event},
-    layout::{Display, Layout, Rect, Scale, TabTarget},
+    layout::{Display, Layout, Rect, Scale, TabTarget, PRO_BORDER},
     paint::{self, Fonts, PaintState, Palette},
     settings::Settings,
     shell,
@@ -382,6 +382,16 @@ impl Frame {
                 .as_ref()
                 .is_some_and(|s| child == s.filter || child == s.title)
     }
+    fn is_title(&self, child: HWND) -> bool {
+        self.sidebar.as_ref().is_some_and(|s| s.title == child)
+    }
+    fn field_background(&self, child: HWND, palette: Palette) -> u32 {
+        if self.is_title(child) {
+            palette.paper
+        } else {
+            palette.field
+        }
+    }
     pub fn preview_later(&self) {
         unsafe {
             SetTimer(self.hwnd, PREVIEW_TIMER, 140, None);
@@ -514,7 +524,7 @@ impl Frame {
                         InvalidateRect(sbar.books, null(), 0);
                     }
                 }
-                place(sbar.title, field(panes.title_field, 10), false);
+                place(sbar.title, panes.title_field, false);
                 let empty = self
                     .screen
                     .borrow()
@@ -713,7 +723,48 @@ impl Frame {
         }
     }
     fn render(&self, target: HWND) {
-        self.with_paint_state(|ui| paint::paint(target, ui, target == self.overlay));
+        self.with_paint_state(|ui| {
+            let overlay = target == self.overlay;
+            let border = if overlay || ui.maximized {
+                0
+            } else {
+                self.border_width()
+            };
+            paint::paint(target, ui, overlay, border);
+        });
+    }
+    fn work_area(&self) -> Option<RECT> {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        (unsafe { GetMonitorInfoW(monitor, &mut info) } != 0).then_some(info.rcWork)
+    }
+    fn border_width(&self) -> i32 {
+        unsafe {
+            let arranged = IsWindowArranged(self.hwnd) != 0;
+            if self.sidebar.is_none() {
+                return i32::from(arranged);
+            }
+            if arranged {
+                return PRO_BORDER;
+            }
+            // Manual tiling and some snap transitions don't set IsWindowArranged.
+            let Some(work) = self.work_area() else {
+                return 0;
+            };
+            let mut r = RECT::default();
+            if GetWindowRect(self.hwnd, &mut r) != 0
+                && (r.left == work.left
+                    || r.top == work.top
+                    || r.right == work.right
+                    || r.bottom == work.bottom)
+            {
+                return PRO_BORDER;
+            }
+            0
+        }
     }
     fn with_paint_state(&self, draw: impl FnOnce(&PaintState<'_>)) {
         let screen = self.screen.borrow();
@@ -728,11 +779,9 @@ impl Frame {
             dragging: self.dragging_tab(),
             tab_target: self.tab_target.get(),
             focus: self.focus.get(),
-            snapped: unsafe { IsZoomed(self.hwnd) == 0 && IsWindowArranged(self.hwnd) != 0 },
             maximized: unsafe { IsZoomed(self.hwnd) != 0 },
             query: self.query,
             replacement: self.replacement,
-            title_field: self.sidebar.as_ref().map_or(null_mut(), |s| s.title),
             filter: self.sidebar.as_ref().map_or(null_mut(), |s| s.filter),
         };
         draw(&ui);
@@ -798,11 +847,8 @@ pub fn toolbar_at(owner: HWND, mut pt: POINT) -> Option<Cmd> {
     unsafe {
         ScreenToClient(owner, &mut pt);
     }
-    let l = frame.layout.borrow();
-    if !l.toolbar.hit(pt.x, pt.y) {
-        return None;
-    }
-    l.hit(pt.x, pt.y)
+    let layout = frame.layout.borrow();
+    layout.toolbar_at(pt.x, pt.y)
 }
 fn coords(lp: isize) -> POINT {
     POINT {
@@ -912,14 +958,14 @@ unsafe extern "system" fn field_proc(
     let saved = SaveDC(dc);
     let mut r = RECT::default();
     GetClientRect(hwnd, &mut r);
-    SetDCBrushColor(dc, palette.field);
+    SetDCBrushColor(dc, frame.field_background(hwnd, palette));
     FillRect(dc, &r, GetStockObject(DC_BRUSH));
     r.left += frame.scale.get().px(2);
-    SelectObject(dc, frame.fonts.borrow().text);
+    SelectObject(dc, SendMessageW(hwnd, WM_GETFONT, 0, 0) as HFONT);
     SetBkMode(dc, TRANSPARENT as i32);
     SetTextColor(dc, palette.dim);
     let placeholder;
-    let cue = if frame.sidebar.as_ref().is_some_and(|s| s.title == hwnd) {
+    let cue = if frame.is_title(hwnd) {
         placeholder = wide(
             frame
                 .screen
@@ -1080,9 +1126,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                     _ => (),
                 }
             } else if frame.is_field(child) {
-                if command == EN_KILLFOCUS
-                    && frame.sidebar.as_ref().is_some_and(|s| s.title == child)
-                {
+                if command == EN_KILLFOCUS && frame.is_title(child) {
                     queue(hwnd, Event::CommitTitle);
                 }
                 if command == EN_CHANGE && frame.sidebar.as_ref().is_some_and(|s| s.filter == child)
@@ -1149,8 +1193,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             let palette = Palette::new(frame.screen.borrow().dark);
             let dc = wp as HDC;
             SetTextColor(dc, palette.ink);
-            SetBkColor(dc, palette.field);
-            SetDCBrushColor(dc, palette.field);
+            let background = frame.field_background(lp as HWND, palette);
+            SetBkColor(dc, background);
+            SetDCBrushColor(dc, background);
             return GetStockObject(DC_BRUSH) as isize;
         }
         WM_TIMER => match wp {
@@ -1329,4 +1374,34 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pro_keeps_a_border_when_positioned_at_a_corner_without_snap() {
+        let _guard = edit::test_ui();
+        let (_data, window) = crate::window::tests::test_pro();
+        let frame = &window.frame;
+        unsafe {
+            let work = frame.work_area().unwrap();
+            for (offset, expected) in [(0, PRO_BORDER), (20, 0)] {
+                assert_ne!(
+                    SetWindowPos(
+                        frame.hwnd,
+                        null_mut(),
+                        work.left + offset,
+                        work.top + offset,
+                        frame.scale.get().px(500),
+                        frame.scale.get().px(330),
+                        SWP_NOZORDER | SWP_NOACTIVATE
+                    ),
+                    0
+                );
+                assert_eq!(frame.border_width(), expected);
+            }
+        }
+    }
 }

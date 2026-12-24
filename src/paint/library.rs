@@ -103,29 +103,38 @@ impl Canvas<'_> {
         let (l, f, c, p) = (ui.layout, ui.fonts, self.colors, |n| self.px(n));
         let title = l.title;
         let x = p(if ui.display.panel { 18 } else { 54 });
-        self.text(
-            Rect::new(x, 0, p(69), title.h),
-            "NoteXX",
-            f.mark,
-            c.ink,
-            DT_LEFT,
-        );
-        let chip = Rect::new(x + p(65), title.mid_y() - p(11), p(38), p(22));
-        self.round(chip, 5, c.accent);
-        self.center(chip, "Pro", f.medium, c.paper);
-        if !ui.display.panel && title.w > p(620) {
-            self.rect(
-                Rect::new(chip.right() + p(17), title.mid_y() - p(8), 1, p(16)),
-                c.muted,
-            );
-            let left = chip.right() + p(34);
+        let compact = !ui.display.panel && l.compact_title();
+        if !compact {
             self.text(
-                Rect::new(left, 0, title.w - left - p(300), title.h),
-                &view.book,
-                f.text,
-                c.dim,
+                Rect::new(x, 0, p(69), title.h),
+                "NoteXX",
+                f.mark,
+                c.ink,
                 DT_LEFT,
             );
+        }
+        let chip_x = if compact { x } else { x + p(65) };
+        let chip = Rect::new(chip_x, title.mid_y() - p(11), p(38), p(22));
+        self.round(chip, 5, c.accent);
+        self.center(chip, "Pro", f.medium, c.paper);
+        if let (Some(menu), Some(light)) =
+            (l.button(Cmd::Show(Menu::View)), l.button(Cmd::NewWindow))
+        {
+            self.rect(
+                Rect::new(chip.right() + p(13), title.mid_y() - p(8), 1, p(16)),
+                c.muted,
+            );
+            let left = menu.right() + p(24);
+            let end = light.x - p(24);
+            if end - left >= p(100) {
+                self.text(
+                    Rect::new(left, 0, end - left, title.h),
+                    &view.book,
+                    f.text,
+                    c.dim,
+                    DT_LEFT,
+                );
+            }
         }
     }
 
@@ -138,19 +147,12 @@ impl Canvas<'_> {
         let head = panes.heading;
         if b.w > 0 {
             self.rect(b, c.base);
-            for r in [b, n] {
-                self.rect(Rect::new(r.right() - 1, r.y, 1, r.h), c.line);
-            }
             self.text(
                 Rect::new(b.x + p(17), b.y, b.w - p(92), head.h),
                 "노트북",
                 f.mark,
                 c.ink,
                 DT_LEFT,
-            );
-            self.rect(
-                Rect::new(b.x + p(12), panes.book_list.bottom(), b.w - p(24), 1),
-                c.line,
             );
             let label = if view.filtering { "결과" } else { "노트" };
             self.text(
@@ -202,7 +204,13 @@ impl Canvas<'_> {
                 );
             }
             if view.note.is_none() {
-                self.text(head.inset(p(22), 0), &view.book, f.mark, c.ink, DT_LEFT);
+                self.text(
+                    Rect::new(head.x + p(22), head.y, head.w - p(112), head.h),
+                    &view.book,
+                    f.mark,
+                    c.ink,
+                    DT_LEFT,
+                );
             } else {
                 let (glyph, label, color) = if view.failed {
                     (
@@ -234,17 +242,6 @@ impl Canvas<'_> {
                 );
             }
         }
-        if view.note.is_some() {
-            let field = panes.title_field;
-            self.round(field, 6, c.field);
-            if unsafe { GetFocus() } == ui.title_field {
-                self.rect(
-                    Rect::new(field.x + p(3), field.bottom() - p(2), field.w - p(6), p(2)),
-                    c.accent,
-                );
-            }
-        }
-        self.rect(Rect::new(head.x, head.bottom() - 1, head.w, 1), c.line);
         if view.note.is_none() {
             let body = l.body;
             if body.h >= p(190) {
@@ -304,6 +301,7 @@ impl Canvas<'_> {
                 self.round(r, 6, if hot { c.accent } else { c.soft });
                 labeled_icon("\u{e82d}", "Pro 열기", if hot { c.paper } else { c.accent });
             }
+            Cmd::NewWindow if r.w < p(50) => self.icon(r, "\u{e78b}", c.ink),
             Cmd::NewWindow => {
                 self.round(r, 6, c.line);
                 self.round(r.inset(1, 1), 5, bg);
@@ -325,16 +323,7 @@ impl Canvas<'_> {
                 };
                 labeled_icon("\u{e710}", label, if hot { c.accent } else { c.paper });
             }
-            Cmd::Library(Lib::OpenFolder) => {
-                let label = if r.w < p(112) {
-                    "폴더"
-                } else {
-                    "폴더 열기"
-                };
-                labeled_icon("\u{e838}", label, c.dim)
-            }
             Cmd::Library(Lib::Filter) => self.icon(r, "\u{e721}", c.ink),
-            Cmd::Library(Lib::Refresh) => self.icon(r, "\u{e72c}", c.dim),
             Cmd::Library(Lib::ClearFilter) => self.center(r, "\u{e8bb}", f.caption, c.dim),
             Cmd::Show(Menu::Book | Menu::Note) => self.icon(r, "\u{e712}", c.ink),
             Cmd::Show(Menu::Books | Menu::Notes) => {

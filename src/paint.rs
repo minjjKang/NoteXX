@@ -157,11 +157,9 @@ pub struct PaintState<'a> {
     pub tab_target: Option<TabTarget>,
     pub focus: Option<Cmd>,
     pub maximized: bool,
-    pub snapped: bool,
     pub query: HWND,
     pub replacement: HWND,
     pub filter: HWND,
-    pub title_field: HWND,
 }
 
 struct Canvas<'a> {
@@ -170,7 +168,7 @@ struct Canvas<'a> {
     ui: &'a PaintState<'a>,
 }
 
-pub fn paint(hwnd: HWND, ui: &PaintState<'_>, overlay: bool) {
+pub fn paint(hwnd: HWND, ui: &PaintState<'_>, overlay: bool, border: i32) {
     // Only allocate a bitmap for the invalidated region. A cursor move normally
     // touches just the status line, even on a maximized high-DPI display.
     unsafe {
@@ -211,7 +209,7 @@ pub fn paint(hwnd: HWND, ui: &PaintState<'_>, overlay: bool) {
             if overlay {
                 canvas.search_overlay();
             } else {
-                canvas.scene(r.top, r.bottom);
+                canvas.scene(r.top, r.bottom, border);
             }
             RestoreDC(dc, saved);
             if buffered {
@@ -322,7 +320,7 @@ impl Canvas<'_> {
             }
         }
     }
-    fn scene(&self, top: i32, bottom: i32) {
+    fn scene(&self, top: i32, bottom: i32, border: i32) {
         let ui = self.ui;
         let (l, d, f, c, p) = (ui.layout, ui.display, ui.fonts, self.colors, |i| self.px(i));
         self.rect(l.area, if d.panel { c.title } else { c.paper });
@@ -335,14 +333,17 @@ impl Canvas<'_> {
         if d.panel {
             self.settings();
         } else {
-            if top < l.toolbar.bottom() {
+            if l.toolbar.h > 0 && top < l.toolbar.bottom() {
                 self.rect(l.toolbar, c.base);
                 for &r in &l.separators {
                     self.rect(r, c.line);
                 }
                 self.round(l.modes, 7, c.switch);
             }
-            self.rect(Rect::new(0, l.toolbar.bottom(), l.area.w, 1), c.line);
+            self.rect(
+                Rect::new(l.toolbar.x, l.toolbar.bottom(), l.toolbar.w, 1),
+                c.line,
+            );
             if let Some(pro) = &d.pro {
                 self.library(pro);
             }
@@ -411,14 +412,14 @@ impl Canvas<'_> {
                 DrawFocusRect(self.dc, &r.inset(p(2), p(2)).raw());
             }
         }
-        if ui.snapped {
+        if border > 0 {
             let (w, h) = (l.area.w, l.area.h);
             let edge = if d.dark { rgb(0x616369) } else { rgb(0xb0b4bb) };
             for r in [
-                Rect::new(0, 0, w, 1),
-                Rect::new(0, h - 1, w, 1),
-                Rect::new(0, 0, 1, h),
-                Rect::new(w - 1, 0, 1, h),
+                Rect::new(0, 0, w, border),
+                Rect::new(0, h - border, w, border),
+                Rect::new(0, 0, border, h),
+                Rect::new(w - border, 0, border, h),
             ] {
                 self.rect(r, edge);
             }
@@ -960,11 +961,6 @@ impl Canvas<'_> {
             Cmd::Divider | Cmd::BooksDivider | Cmd::NotesDivider => {
                 let line = if hot || pressed { c.accent } else { c.line };
                 self.rect(Rect::new(r.mid_x(), r.y, 1, r.h), line);
-                self.round(
-                    Rect::new(r.mid_x() - p(1), r.mid_y() - p(15), p(3), p(30)),
-                    2,
-                    if hot || pressed { c.accent } else { c.muted },
-                );
             }
             _ => (),
         }

@@ -284,11 +284,6 @@ pub fn menu(
                 m.item("노트 관리...", Cmd::Show(Menu::Note));
             }
             m.sep();
-            m.item("노트북 관리...", Cmd::Show(Menu::Book));
-            m.item("노트북 폴더 열기", Cmd::Library(Lib::OpenFolder));
-            m.item("휴지통 폴더 열기", Cmd::Library(Lib::OpenTrash));
-            m.item("새로 고침\tF5", Cmd::Library(Lib::Refresh));
-            m.sep();
             m.item("새 Light 창\tCtrl+Shift+O", Cmd::NewWindow);
             m.item("Pro 창 닫기(&W)\tCtrl+W", Cmd::CloseWindow);
         }
@@ -458,7 +453,10 @@ pub fn menu(
                     m.item("새 노트북...\tCtrl+Shift+N", Cmd::Library(Lib::NewBook));
                     m.item("하위 노트북 추가...", Cmd::Library(Lib::NewChild));
                     m.item("노트북 이름 변경...", Cmd::Library(Lib::RenameBook));
+                    m.sep();
                     m.item("폴더 열기", Cmd::Library(Lib::OpenFolder));
+                    m.item("휴지통 폴더 열기", Cmd::Library(Lib::OpenTrash));
+                    m.item("새로 고침\tF5", Cmd::Library(Lib::Refresh));
                     m.sep();
                     m.option(
                         "빈 노트북 삭제...",

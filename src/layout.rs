@@ -6,6 +6,9 @@ use crate::{
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 
+// The outermost pixel may be covered by the Windows frame when snapped.
+pub const PRO_BORDER: i32 = 2;
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
@@ -185,6 +188,16 @@ impl Layout {
             .rev()
             .find_map(|(c, r)| r.hit(x, y).then_some(*c))
     }
+    pub fn toolbar_at(&self, x: i32, y: i32) -> Option<Cmd> {
+        let cmd = self.hit(x, y)?;
+        // The Pro menus share popup navigation with the editor toolbar.
+        ((!cmd.divider() && self.toolbar.hit(x, y))
+            || matches!(cmd, Cmd::Show(Menu::File | Menu::Edit | Menu::View)))
+        .then_some(cmd)
+    }
+    pub fn compact_title(&self) -> bool {
+        self.title.w < self.scale.px(580)
+    }
     pub fn visible_tabs(&self) -> impl DoubleEndedIterator<Item = (usize, Rect)> + '_ {
         self.buttons.iter().filter_map(|&(cmd, rect)| match cmd {
             Cmd::Tab(index) => Some((index, rect)),
@@ -237,6 +250,16 @@ impl Layout {
         self.buttons.push((cmd, rect));
     }
 
+    fn menus(&mut self, mut x: i32, bar: Rect) -> i32 {
+        let w = self.scale.px(48);
+        let h = self.scale.px(32);
+        for menu in [Menu::File, Menu::Edit, Menu::View] {
+            self.add(Cmd::Show(menu), Rect::new(x, bar.mid_y() - h / 2, w, h));
+            x += w;
+        }
+        x
+    }
+
     pub fn build(width: i32, height: i32, scale: Scale, d: &Display) -> Self {
         let p = |n| scale.px(n);
         let mut l = Self {
@@ -253,9 +276,12 @@ impl Layout {
                     Cmd::Library(Lib::Sidebar),
                     Rect::new(p(11), p(8), p(34), p(30)),
                 );
+                // Leave a draggable gap even at the minimum window width.
+                l.menus(p(if l.compact_title() { 118 } else { 183 }), l.title);
+                let light = p(if width < p(680) { 34 } else { 134 });
                 l.add(
                     Cmd::NewWindow,
-                    Rect::new(width - p(293), p(8), p(134), p(30)),
+                    Rect::new(width - p(159) - light, p(8), light, p(30)),
                 );
             }
         } else {
@@ -303,16 +329,24 @@ impl Layout {
             l.settings_layout(d.font_page);
             return l;
         }
-        let y = l.toolbar.mid_y() - p(16);
-        let mut x = p(9);
-        for menu in [Menu::File, Menu::Edit, Menu::View] {
-            l.add(Cmd::Show(menu), Rect::new(x, y, p(48), p(32)));
-            x += p(48);
-        }
-        if d.has_document() {
+        let mut x = if let Some(pro) = &d.pro {
+            let top = l.title.bottom();
+            let full = Rect::new(0, top, width, l.status.y - top);
+            l.body = l.library_layout(full, pro);
+            l.body.x + p(9)
+        } else {
+            let top = l.toolbar.bottom() + 1;
+            l.body = Rect::new(0, top, width, (l.status.y - top).max(1));
+            let x = l.menus(p(9), l.toolbar);
+            let y = l.toolbar.mid_y() - p(16);
             l.separators.push(Rect::new(x + p(9), y + p(7), 1, p(18)));
-        }
-        x += p(20);
+            x + p(20)
+        };
+        let y = if d.has_document() {
+            l.toolbar.mid_y()
+        } else {
+            l.panes.heading.mid_y()
+        } - p(16);
         let mut right = width - p(10);
         let search = if d.has_document() {
             Cmd::Search(Search::Find)
@@ -323,7 +357,7 @@ impl Layout {
             right -= p(36);
             l.add(c, Rect::new(right, y, p(34), p(32)));
         }
-        right -= p(12);
+        right -= p(if d.pro.is_some() { 8 } else { 12 });
         if d.pro.is_none() {
             for cmd in [Cmd::Open, Cmd::Save, Cmd::NewWindow] {
                 l.add(cmd, Rect::new(x, y, p(36), p(32)));
@@ -331,12 +365,22 @@ impl Layout {
             }
             l.add(Cmd::OpenPro, Rect::new(right - p(106), y, p(106), p(32)));
         } else if d.has_document() {
-            l.labeled = width >= p(875);
-            let widths = if l.labeled {
-                [p(69), p(135), p(69), p(96)]
-            } else {
-                [p(35); 4]
-            };
+            let controls = [
+                (Cmd::Show(Menu::Heading), 42),
+                (Cmd::Mark(Mark::Bold), 32),
+                (Cmd::Mark(Mark::Italic), 32),
+                (Cmd::Mark(Mark::Strike), 32),
+                (Cmd::Show(Menu::List), 42),
+                (Cmd::Mark(Mark::Task), 32),
+                (Cmd::Mark(Mark::Quote), 32),
+                (Cmd::Mark(Mark::Code), 32),
+                (Cmd::Mark(Mark::Link), 32),
+            ];
+            let gap = p(8);
+            let all = controls.iter().map(|(_, size)| p(*size)).sum::<i32>() + 2 * gap;
+            let labels = [p(66), p(134), p(66), p(98)];
+            l.labeled = right - x >= all + p(10) + labels.iter().sum::<i32>() + p(6);
+            let widths = if l.labeled { labels } else { [p(35); 4] };
             let modes_width = widths.iter().sum::<i32>() + p(6);
             right -= modes_width;
             l.modes = Rect::new(right, l.toolbar.mid_y() - p(17), modes_width, p(34));
@@ -353,25 +397,13 @@ impl Layout {
             }
 
             let room = right - x - p(10);
-            let controls = [
-                (Cmd::Show(Menu::Heading), 46),
-                (Cmd::Mark(Mark::Bold), 34),
-                (Cmd::Mark(Mark::Italic), 34),
-                (Cmd::Mark(Mark::Strike), 34),
-                (Cmd::Show(Menu::List), 45),
-                (Cmd::Mark(Mark::Task), 35),
-                (Cmd::Mark(Mark::Quote), 34),
-                (Cmd::Mark(Mark::Code), 34),
-                (Cmd::Mark(Mark::Link), 34),
-            ];
-            let all = controls.iter().map(|(_, size)| p(*size)).sum::<i32>() + p(22);
             let limit = if room >= all {
                 right - p(10)
             } else {
                 right - p(50)
             };
             for (i, (cmd, size)) in controls.into_iter().enumerate() {
-                let pad = if i == 4 || i == 6 { p(11) } else { 0 };
+                let pad = if i == 4 || i == 6 { gap } else { 0 };
                 if x + p(size) + pad > limit {
                     l.add(Cmd::Show(Menu::Format), Rect::new(x, y, p(35), p(32)));
                     break;
@@ -386,13 +418,6 @@ impl Layout {
             }
         }
 
-        let top = l.toolbar.bottom();
-        let full = Rect::new(0, top + 1, width, (l.status.y - top - 1).max(1));
-        l.body = if let Some(pro) = &d.pro {
-            l.library_layout(full, pro)
-        } else {
-            full
-        };
         let body = l.body;
         if d.search != Search::Closed {
             let ow = (body.w - p(24)).min(p(474));
@@ -509,16 +534,12 @@ impl Layout {
                 Cmd::Show(Menu::Book),
                 Rect::new(bw - p(40), y, p(32), p(32)),
             );
-            let footer = full.bottom() - p(45);
-            self.panes.book_list =
-                Rect::new(0, full.y + height, bw - grip, footer - full.y - height);
-            self.add(
-                Cmd::Library(Lib::OpenFolder),
-                Rect::new(p(9), footer + p(5), bw - p(58), p(34)),
-            );
-            self.add(
-                Cmd::Library(Lib::Refresh),
-                Rect::new(bw - p(41), footer + p(5), p(32), p(34)),
+            // WS_CLIPCHILDREN excludes the list box from the frame's paint region.
+            self.panes.book_list = Rect::new(
+                PRO_BORDER,
+                full.y + height,
+                bw - grip - PRO_BORDER,
+                full.h - height,
             );
             if view.note.is_some() {
                 self.add(
@@ -540,18 +561,23 @@ impl Layout {
             header.x = notes.right();
             header.w = full.w - header.x;
             if view.note.is_some() {
-                self.panes.title_field =
-                    Rect::new(header.x + p(15), header.y + p(10), header.w - p(180), p(36));
+                self.panes.title_field = Rect::new(
+                    header.x + p(19),
+                    header.mid_y() - p(11),
+                    header.w - p(184),
+                    p(24),
+                );
             }
         } else {
             if view.note.is_some() {
-                self.panes.title_field = Rect::new(p(12), header.bottom(), full.w - p(24), p(34));
+                self.panes.title_field =
+                    Rect::new(p(19), header.bottom() + p(6), full.w - p(38), p(24));
                 header.h += p(38);
             }
             // Keep both selectors reachable in snapped windows.
             let first = p(12);
             let gap = p(6);
-            let limit = full.w - if view.note.is_some() { p(160) } else { p(12) };
+            let limit = full.w - if view.note.is_some() { p(160) } else { p(90) };
             let bw = ((limit - first) / 2).min(p(230));
             self.add(
                 Cmd::Show(Menu::Books),
@@ -580,12 +606,10 @@ impl Layout {
             );
         }
         self.panes.heading = header;
-        Rect::new(
-            header.x,
-            header.bottom(),
-            header.w,
-            (full.h - header.h).max(1),
-        )
+        let tools_height = if view.note.is_some() { p(48) } else { 0 };
+        self.toolbar = Rect::new(header.x, header.bottom(), header.w, tools_height);
+        let top = self.toolbar.bottom() + 1;
+        Rect::new(header.x, top, header.w, (full.bottom() - top).max(1))
     }
 
     fn settings_layout(&mut self, fonts: bool) {
@@ -836,8 +860,49 @@ mod tests {
         d.pro.as_mut().unwrap().widths = [i32::MAX, i32::MAX];
         let l = Layout::build(860, 500, Scale(96), &d);
         assert!(l.body.w >= 380 && l.panes.title_field.w > 0);
+        assert!(l.panes.book_list.x >= PRO_BORDER);
         assert!(l.panes.book_list.right() < l.panes.books.right());
         assert!(l.panes.note_list.right() < l.panes.notes.right());
+        assert!(l.button(Cmd::Show(Menu::Heading)).is_some());
+        assert!(l.button(Cmd::Mark(Mark::Bold)).is_some());
+        assert!(l.button(Cmd::Show(Menu::Format)).is_some());
+        assert!(!l.labeled);
+    }
+
+    #[test]
+    fn pro_menus_leave_room_to_drag_and_empty_books_need_no_editor_toolbar() {
+        for dpi in [96, 120, 144, 168, 192, 240, 288] {
+            let scale = Scale(dpi);
+            for width in [500, 579, 580, 679, 680, 860, 1280] {
+                let d = Display {
+                    pro: Some(NotebookView::default()),
+                    ..Default::default()
+                };
+                let l = Layout::build(scale.px(width), scale.px(330), scale, &d);
+                let mut right = l.button(Cmd::Library(Lib::Sidebar)).unwrap().right();
+                for menu in [Menu::File, Menu::Edit, Menu::View] {
+                    let cmd = Cmd::Show(menu);
+                    let r = l.button(cmd).unwrap();
+                    assert!(r.x >= right && r.bottom() <= l.title.bottom());
+                    assert_eq!(l.toolbar_at(r.mid_x(), r.mid_y()), Some(cmd));
+                    right = r.right();
+                }
+                let light = l.button(Cmd::NewWindow).unwrap();
+                assert!(light.x - right >= scale.px(40));
+                assert_eq!(l.hit((right + light.x) / 2, l.title.mid_y()), None);
+                assert_eq!(l.toolbar_at(light.mid_x(), light.mid_y()), None);
+                assert_eq!(l.toolbar.h, 0);
+                assert_eq!(l.body.y, l.panes.heading.bottom() + 1);
+                assert_eq!(l.panes.title_field, Rect::default());
+                for cmd in [Cmd::Panel, Cmd::Library(Lib::Filter)] {
+                    let r = l.button(cmd).unwrap();
+                    assert_eq!(l.hit(r.mid_x(), r.mid_y()), Some(cmd));
+                    if let Some(notes) = l.button(Cmd::Show(Menu::Notes)) {
+                        assert!(notes.right() <= r.x);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -856,15 +921,29 @@ mod tests {
                     ..Default::default()
                 };
                 let l = Layout::build(scale.px(width), scale.px(330), scale, &d);
+                assert_eq!(l.toolbar.x, l.body.x);
+                assert_eq!(l.toolbar.w, l.body.w);
+                assert_eq!(l.toolbar.y, l.panes.heading.bottom());
+                assert_eq!(l.toolbar.bottom() + 1, l.body.y);
+                assert!(l.panes.title_field.bottom() <= l.toolbar.y);
+                assert!(l.button(Cmd::Library(Lib::OpenFolder)).is_none());
+                assert!(l.button(Cmd::Library(Lib::Refresh)).is_none());
                 for &(cmd, r) in &l.buttons {
                     assert!(cmd.allowed(Mode::Pro), "{cmd:?}");
                     assert!(
                         r.x >= 0 && r.right() <= l.area.w && r.h > 0 && r.w > 0,
                         "{dpi} {width} {cmd:?} {r:?}"
                     );
-                    if l.toolbar.hit(r.mid_x(), r.mid_y())
-                        && matches!(cmd, Cmd::Mark(_) | Cmd::Show(_))
-                    {
+                    if matches!(
+                        cmd,
+                        Cmd::Mark(_) | Cmd::Show(Menu::Heading | Menu::List | Menu::Format)
+                    ) {
+                        assert!(
+                            r.x >= l.toolbar.x
+                                && r.y >= l.toolbar.y
+                                && r.bottom() <= l.toolbar.bottom()
+                        );
+                        assert_eq!(l.toolbar_at(r.mid_x(), r.mid_y()), Some(cmd));
                         assert!(r.right() <= l.modes.x, "{dpi} {width} {cmd:?}");
                     }
                     if cmd != Cmd::Divider {
@@ -881,6 +960,8 @@ mod tests {
                     assert!(l.button(Cmd::Show(Menu::Notes)).is_some());
                 } else {
                     assert!(l.panes.book_list.w > 0 && l.panes.note_list.w > 0);
+                    assert_eq!(l.panes.books.y, l.title.bottom());
+                    assert_eq!(l.panes.book_list.bottom(), l.status.y);
                     assert_eq!(l.body.x, l.panes.notes.right());
                 }
                 assert!(l.overlay.x >= l.body.x && l.overlay.bottom() <= l.status.y);
