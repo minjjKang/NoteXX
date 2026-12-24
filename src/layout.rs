@@ -173,6 +173,7 @@ pub struct Layout {
     pub title: Rect,
     pub toolbar: Rect,
     pub status: Rect,
+    pub save_status: Rect,
     pub editor: Rect,
     pub preview: Rect,
     pub modes: Rect,
@@ -203,9 +204,6 @@ impl Layout {
         ((!cmd.divider() && self.toolbar.hit(x, y))
             || matches!(cmd, Cmd::Show(Menu::File | Menu::Edit | Menu::View)))
         .then_some(cmd)
-    }
-    pub fn compact_title(&self) -> bool {
-        self.title.w < self.scale.px(580)
     }
     pub fn visible_tabs(&self) -> impl DoubleEndedIterator<Item = (usize, Rect)> + '_ {
         self.buttons.iter().filter_map(|&(cmd, rect)| match cmd {
@@ -286,7 +284,7 @@ impl Layout {
                     Rect::new(p(11), p(8), p(34), p(30)),
                 );
                 // Leave a draggable gap even at the minimum window width.
-                l.menus(p(if l.compact_title() { 118 } else { 183 }), l.title);
+                l.menus(p(if width < p(540) { 120 } else { 138 }), l.title);
                 let light = p(if width < p(680) { 34 } else { 134 });
                 l.add(
                     Cmd::NewWindow,
@@ -488,6 +486,10 @@ impl Layout {
             l.buttons.sort_by_key(|(cmd, _)| *cmd != Cmd::Divider);
         }
         right = width - p(7);
+        if d.pro.is_some() {
+            right -= p(104);
+            l.save_status = Rect::new(right, l.status.y, p(104), l.status.h);
+        }
         let narrow = width < p(630);
         for (menu, w) in [
             (Menu::Encoding, if d.encoding.len() > 7 { 104 } else { 69 }),
@@ -568,7 +570,7 @@ impl Layout {
                 self.panes.title_field = Rect::new(
                     header.x + p(19),
                     header.mid_y() - p(11),
-                    header.w - p(150),
+                    header.w - p(38),
                     p(24),
                 );
             }
@@ -891,6 +893,7 @@ mod tests {
                 assert_eq!(l.toolbar.h, 0);
                 assert_eq!(l.body.y, l.panes.heading.bottom() + 1);
                 assert_eq!(l.panes.title_field, Rect::default());
+                assert_eq!(l.save_status, Rect::default());
                 for cmd in [Cmd::Panel, Cmd::Library(Lib::Filter)] {
                     let r = l.button(cmd).unwrap();
                     assert_eq!(l.hit(r.mid_x(), r.mid_y()), Some(cmd));
@@ -919,6 +922,14 @@ mod tests {
                 };
                 let l = Layout::build(scale.px(width), scale.px(330), scale, &d);
                 assert_eq!(l.toolbar.x, l.body.x);
+                let encoding = l.button(Cmd::Show(Menu::Encoding)).unwrap();
+                assert_eq!(encoding.right(), l.save_status.x);
+                assert_eq!(l.save_status.right(), l.status.right() - scale.px(7));
+                assert_eq!(l.save_status.bottom(), l.status.bottom());
+                assert_eq!(
+                    l.panes.title_field.right(),
+                    l.body.right() - scale.px(38) + scale.px(19)
+                );
                 assert_eq!(l.toolbar.w, l.body.w);
                 assert_eq!(l.toolbar.y, l.panes.heading.bottom());
                 assert_eq!(l.toolbar.bottom() + 1, l.body.y);

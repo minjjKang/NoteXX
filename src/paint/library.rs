@@ -102,44 +102,61 @@ pub fn draw_row(item: &DRAWITEMSTRUCT, ui: &PaintState<'_>, book: bool) {
 }
 
 impl Canvas<'_> {
-    pub(super) fn pro_title(&self, view: &NotebookView) {
+    pub(super) fn pro_title(&self) {
         let ui = self.ui;
         let (l, f, c, p) = (ui.layout, ui.fonts, self.colors, |n| self.px(n));
         let title = l.title;
         let x = p(if ui.display.panel { 18 } else { 54 });
-        let compact = !ui.display.panel && l.compact_title();
-        if !compact {
-            self.text(
-                Rect::new(x, 0, p(69), title.h),
-                "NoteXX",
-                f.mark,
-                c.ink,
-                DT_LEFT,
-            );
-        }
-        let chip_x = if compact { x } else { x + p(65) };
-        let chip = Rect::new(chip_x, title.mid_y() - p(11), p(38), p(22));
-        self.round(chip, 5, c.accent);
-        self.center(chip, "Pro", f.medium, c.paper);
-        if let (Some(menu), Some(light)) =
-            (l.button(Cmd::Show(Menu::View)), l.button(Cmd::NewWindow))
-        {
+        self.text(
+            Rect::new(x, 0, p(66), title.h),
+            "NoteXX",
+            f.mark,
+            c.ink,
+            DT_LEFT,
+        );
+        if let Some(menu) = l.button(Cmd::Show(Menu::File)).filter(|r| r.x >= p(138)) {
             self.rect(
-                Rect::new(chip.right() + p(13), title.mid_y() - p(8), 1, p(16)),
+                Rect::new(menu.x - p(10), title.mid_y() - p(8), 1, p(16)),
                 c.muted,
             );
-            let left = menu.right() + p(24);
-            let end = light.x - p(24);
-            if end - left >= p(100) {
-                self.text(
-                    Rect::new(left, 0, end - left, title.h),
-                    &view.book,
-                    f.text,
-                    c.dim,
-                    DT_LEFT,
-                );
-            }
         }
+    }
+
+    pub(super) fn save_status(&self, view: &NotebookView) {
+        let (c, p) = (self.colors, |n| self.px(n));
+        let area = self.ui.layout.save_status;
+        let (glyph, label, color) = if view.failed {
+            (
+                "\u{e7ba}",
+                "저장 실패",
+                if self.ui.display.dark {
+                    rgb(0xffb4a4)
+                } else {
+                    rgb(0xb02b17)
+                },
+            )
+        } else if view.dirty {
+            ("\u{e823}", "저장 대기 중", c.dim)
+        } else {
+            ("\u{e73e}", "저장됨", c.dim)
+        };
+        self.rect(Rect::new(area.x, area.mid_y() - p(7), 1, p(14)), c.line);
+        let mut size = windows_sys::Win32::Foundation::SIZE::default();
+        let font = self.ui.fonts.small;
+        let text = wide(label);
+        unsafe {
+            SelectObject(self.dc, font);
+            GetTextExtentPoint32W(self.dc, text.as_ptr(), (text.len() - 1) as i32, &mut size);
+        }
+        let x = area.right() - p(9) - size.cx;
+        self.icon(Rect::new(x - p(24), area.y, p(20), area.h), glyph, color);
+        self.text(
+            Rect::new(x, area.y, size.cx, area.h),
+            label,
+            font,
+            color,
+            DT_LEFT,
+        );
     }
 
     pub(super) fn library(&self, view: &NotebookView) {
@@ -213,35 +230,6 @@ impl Canvas<'_> {
                     &view.book,
                     f.mark,
                     c.ink,
-                    DT_LEFT,
-                );
-            } else {
-                let (glyph, label, color) = if view.failed {
-                    (
-                        "\u{e7ba}",
-                        "저장 실패",
-                        if ui.display.dark {
-                            rgb(0xffb4a4)
-                        } else {
-                            rgb(0xb02b17)
-                        },
-                    )
-                } else if view.dirty {
-                    ("\u{e823}", "저장 대기 중", c.dim)
-                } else {
-                    ("\u{e73e}", "저장됨", c.dim)
-                };
-                let area = Rect::new(head.right() - p(124), head.y, p(110), head.h);
-                self.icon(
-                    Rect::new(area.x + p(9), area.y, p(27), area.h),
-                    glyph,
-                    color,
-                );
-                self.text(
-                    Rect::new(area.x + p(39), area.y, area.w - p(39), area.h),
-                    label,
-                    f.small,
-                    color,
                     DT_LEFT,
                 );
             }

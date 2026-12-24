@@ -362,8 +362,8 @@ impl Canvas<'_> {
         self.rect(l.area, if d.panel { c.title } else { c.paper });
         if top < l.title.bottom() {
             self.rect(l.title, c.title);
-            if let Some(pro) = &d.pro {
-                self.pro_title(pro);
+            if d.pro.is_some() {
+                self.pro_title();
             }
         }
         if d.panel {
@@ -388,14 +388,23 @@ impl Canvas<'_> {
                 self.rect(r, c.base);
                 self.rect(Rect::new(0, r.y, r.w, 1), c.line);
                 let right = l.button(Cmd::Show(Menu::Zoom)).map_or(r.w, |r| r.x);
-                let label = match &d.pro {
-                    None => "Light",
-                    Some(v) if l.panes.books.w == 0 && v.failed => "저장 실패",
-                    Some(v) if l.panes.books.w == 0 && v.dirty => "저장 대기 중",
-                    Some(_) => "Markdown",
+                let (label, width) = match &d.pro {
+                    None => ("Light", p(66)),
+                    Some(view) => {
+                        if view.note.is_some() {
+                            self.save_status(view);
+                        }
+                        (
+                            "Markdown",
+                            if right >= p(310) && view.note.is_some() {
+                                p(96)
+                            } else {
+                                0
+                            },
+                        )
+                    }
                 };
-                let width = p(if d.pro.is_some() { 96 } else { 66 });
-                if d.has_document() {
+                if width > 0 {
                     self.center(
                         Rect::new(right - width, r.y, width, r.h),
                         label,
@@ -427,7 +436,7 @@ impl Canvas<'_> {
                 } else if d.notice.is_empty() {
                     let status = if !d.has_document() {
                         "새 노트  Ctrl+N     ·     새 노트북  Ctrl+Shift+N".into()
-                    } else if r.w < p(545) {
+                    } else if r.w < p(545) || left.w < p(180) {
                         d.position.clone()
                     } else {
                         format!("{}     ·     {}", d.position, d.count)

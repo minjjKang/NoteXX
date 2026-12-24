@@ -361,11 +361,7 @@ impl Frame {
         }
     }
     pub fn note_changed(&self, dirty: bool) {
-        self.invalidate_rect(self.layout.borrow().panes.heading);
-        if self.layout.borrow().panes.books.w == 0 {
-            self.status();
-        }
-        self.titlebar();
+        self.status();
         unsafe {
             if dirty {
                 SetTimer(self.hwnd, NOTE_TIMER, 850, None);

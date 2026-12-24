@@ -349,9 +349,9 @@ impl Window {
 
     fn title(&self, tab: &TabFace) {
         let dirty = if tab.dirty { "• " } else { "" };
-        let mode = match self.mode() {
-            Mode::Light => "Light",
-            Mode::Pro => "Pro",
+        let app = match self.mode() {
+            Mode::Light => "NoteXX Light",
+            Mode::Pro => "NoteXX",
         };
         let d = self.frame.screen.borrow();
         let name = if let Some(pro) = d.pro.as_ref().filter(|_| !d.panel) {
@@ -359,7 +359,7 @@ impl Window {
         } else {
             &tab.name
         };
-        let title = wide(&format!("{dirty}{name} — NoteXX {mode}"));
+        let title = wide(&format!("{dirty}{name} — {app}"));
         unsafe {
             SetWindowTextW(self.hwnd(), title.as_ptr());
         }

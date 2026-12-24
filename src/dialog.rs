@@ -281,7 +281,6 @@ pub fn menu(
             if d.has_document() {
                 m.item("저장(&S)\tCtrl+S", Cmd::Save);
                 m.item("사본 내보내기(&A)...\tCtrl+Shift+S", Cmd::SaveAs);
-                m.item("노트 관리...", Cmd::Show(Menu::Note));
             }
             m.sep();
             m.item("새 Light 창\tCtrl+Shift+O", Cmd::NewWindow);
@@ -323,38 +322,28 @@ pub fn menu(
             }
         }
         Menu::View => {
-            if let Some(view) = &d.pro {
+            if d.pro.is_some() && d.has_document() {
                 m.check(
-                    "노트북과 노트 목록",
-                    Cmd::Library(Lib::Sidebar),
-                    !view.collapsed,
+                    "편집(&E)\tCtrl+Shift+E",
+                    Cmd::View(View::Write),
+                    d.view == View::Write,
                 );
-                m.item("노트북 선택...", Cmd::Show(Menu::Books));
-                m.item("노트 선택...", Cmd::Show(Menu::Notes));
+                m.check(
+                    "Markdown 편집 미리 보기(&L)\tCtrl+Shift+L",
+                    Cmd::View(View::Styled),
+                    d.view == View::Styled,
+                );
+                m.check(
+                    "Markdown 분할 보기(&S)\tCtrl+Shift+P",
+                    Cmd::View(View::Split),
+                    d.view == View::Split,
+                );
+                m.check(
+                    "Markdown 미리 보기(&P)\tCtrl+P",
+                    Cmd::View(View::Preview),
+                    d.view == View::Preview,
+                );
                 m.sep();
-                if d.has_document() {
-                    m.check(
-                        "편집(&E)\tCtrl+Shift+E",
-                        Cmd::View(View::Write),
-                        d.view == View::Write,
-                    );
-                    m.check(
-                        "Markdown 편집 미리 보기(&L)\tCtrl+Shift+L",
-                        Cmd::View(View::Styled),
-                        d.view == View::Styled,
-                    );
-                    m.check(
-                        "Markdown 분할 보기(&S)\tCtrl+Shift+P",
-                        Cmd::View(View::Split),
-                        d.view == View::Split,
-                    );
-                    m.check(
-                        "Markdown 미리 보기(&P)\tCtrl+P",
-                        Cmd::View(View::Preview),
-                        d.view == View::Preview,
-                    );
-                    m.sep();
-                }
             }
             m.check("자동 줄 바꿈(&W)\tAlt+Z", Cmd::Wrap, d.settings.wrap);
             m.item("확대\tCtrl++", Cmd::Zoom(10));

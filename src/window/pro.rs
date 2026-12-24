@@ -1103,7 +1103,7 @@ mod tests {
         light.source().replace("# 메모\r작업 내용");
         assert!(light.transfer_tab(0, &mut pro, TabTarget::OpenPro).unwrap());
         assert!(!pro.panel());
-        assert_eq!(field_text(pro.hwnd()), "메모 — NoteXX Pro");
+        assert_eq!(field_text(pro.hwnd()), "메모 — NoteXX");
         assert_eq!(pro.source().text().unwrap(), "# 메모\r작업 내용");
         assert!(light.empty_session());
     }
