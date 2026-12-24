@@ -21,9 +21,10 @@ use windows::{
     },
 };
 
-const TASKS: [(&str, &str); 2] = [
-    ("새 Light 창 열기", "--light --new-window"),
-    ("Pro 창 열기", "--pro"),
+// Shell icon indices are zero-based, in resource ID order (see build.rs).
+const TASKS: [(&str, &str, i32); 2] = [
+    ("새 Light 창 열기", "--light --new-window", 0),
+    ("Pro 창 열기", "--pro", 1),
 ];
 
 fn tasks(exe: &Path) -> Result<IObjectArray> {
@@ -31,11 +32,11 @@ fn tasks(exe: &Path) -> Result<IObjectArray> {
     unsafe {
         let items: IObjectCollection =
             CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
-        for (title, args) in TASKS {
+        for (title, args, icon_index) in TASKS {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
             link.SetPath(&path)?;
             link.SetArguments(&HSTRING::from(args))?;
-            link.SetIconLocation(&path, 0)?;
+            link.SetIconLocation(&path, icon_index)?;
             let store: IPropertyStore = link.cast()?;
             // Shell titles use VT_LPWSTR, whereas From<&str> creates VT_BSTR.
             let mut value = PROPVARIANT::default();
@@ -122,6 +123,9 @@ mod tests {
                 let store: IPropertyStore = link.cast()?;
                 assert_eq!(store.GetValue(&PKEY_Title)?.to_string(), TASKS[i].0);
                 let mut buf = [0; 128];
+                let mut icon_index = -1;
+                link.GetIconLocation(&mut buf, &mut icon_index)?;
+                assert_eq!(icon_index, i as i32);
                 link.GetArguments(&mut buf)?;
                 let args =
                     String::from_utf16(&buf[..buf.iter().position(|&v| v == 0).unwrap()]).unwrap();

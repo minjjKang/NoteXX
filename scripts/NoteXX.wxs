@@ -4,6 +4,7 @@
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" Platform="x64"/>
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of NoteXX is installed." Schedule="afterInstallInitialize"/>
     <MediaTemplate EmbedCab="yes"/>
+    <Icon Id="Pro.ico" SourceFile="assets\notexx-pro.ico"/>
     <Property Id="ARPNOMODIFY" Value="1"/>
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/minjjKang/NoteXX"/>
     <Directory Id="TARGETDIR" Name="SourceDir">
@@ -16,7 +17,7 @@
               <File Id="Editor" Source="$(var.Exe)" Name="NoteXX.exe"/>
               <File Id="Notices" Source="THIRD-PARTY-NOTICES.txt"/>
               <Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="NoteXX Light" Target="[#Editor]" Arguments="--light" WorkingDirectory="INSTALLDIR"/>
-              <Shortcut Id="LaunchPro" Directory="ProgramMenuFolder" Name="NoteXX Pro" Target="[#Editor]" Arguments="--pro" WorkingDirectory="INSTALLDIR"/>
+              <Shortcut Id="LaunchPro" Directory="ProgramMenuFolder" Name="NoteXX Pro" Target="[#Editor]" Arguments="--pro" WorkingDirectory="INSTALLDIR" Icon="Pro.ico"/>
               <RemoveFolder Id="RemoveApp" On="uninstall"/>
             </Component>
           </Directory>
