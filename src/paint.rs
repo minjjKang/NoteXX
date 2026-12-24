@@ -178,8 +178,16 @@ pub fn paint(hwnd: HWND, ui: &PaintState<'_>, overlay: bool, border: i32) {
         let r = ps.rcPaint;
         let (width, height) = (r.right - r.left, r.bottom - r.top);
         if width > 0 && height > 0 && !dest.is_null() {
-            let mem = CreateCompatibleDC(dest);
-            let bitmap = CreateCompatibleBitmap(dest, width, height);
+            // While dragging a divider, WS_EX_COMPOSITED already buffers the
+            // frame and its children. Avoid a second window-sized bitmap.
+            let (mem, bitmap) = if ui.pressed.is_some_and(Cmd::divider) {
+                (null_mut(), null_mut())
+            } else {
+                (
+                    CreateCompatibleDC(dest),
+                    CreateCompatibleBitmap(dest, width, height),
+                )
+            };
             let buffered = !mem.is_null() && !bitmap.is_null();
             let dc = if buffered { mem } else { dest };
             let old = if buffered {

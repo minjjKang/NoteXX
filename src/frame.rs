@@ -47,6 +47,33 @@ thread_local! {
     static FRAMES:RefCell<HashMap<HWND,Rc<Frame>>>=RefCell::new(HashMap::new());
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arrange {
+    Full,
+    Search,
+    Resize,
+}
+
+// Move siblings together so Windows never needs to repaint an intermediate
+// layout where the two sides of a divider overlap.
+unsafe fn place_children(moves: &[(HWND, Rect, SET_WINDOW_POS_FLAGS)]) {
+    if moves.is_empty() {
+        return;
+    }
+    let mut batch = BeginDeferWindowPos(moves.len() as i32);
+    for &(h, r, flags) in moves {
+        if batch.is_null() {
+            break;
+        }
+        batch = DeferWindowPos(batch, h, null_mut(), r.x, r.y, r.w, r.h, flags);
+    }
+    if batch.is_null() || EndDeferWindowPos(batch) == 0 {
+        for &(h, r, flags) in moves {
+            SetWindowPos(h, null_mut(), r.x, r.y, r.w, r.h, flags);
+        }
+    }
+}
+
 pub fn dark(hwnd: HWND) -> bool {
     FRAMES
         .with(|frames| frames.borrow().get(&hwnd).map(|f| f.screen.borrow().dark))
@@ -423,12 +450,12 @@ impl Frame {
     }
 
     pub fn reflow(&self) {
-        self.arrange(false)
+        self.arrange(Arrange::Full)
     }
     pub fn arrange_search(&self) {
-        self.arrange(true)
+        self.arrange(Arrange::Search)
     }
-    fn arrange(&self, search_only: bool) {
+    fn arrange(&self, mode: Arrange) {
         unsafe {
             if IsIconic(self.hwnd) != 0 {
                 return;
@@ -440,8 +467,10 @@ impl Frame {
             }
             let s = self.scale.get();
             let layout = Layout::build(rc.right, rc.bottom, s, &self.screen.borrow());
-            let place = |h: HWND, r: Rect, rich: bool| {
-                if h.is_null() {
+            let resizing = mode == Arrange::Resize;
+            let mut moves = Vec::with_capacity(9);
+            let mut place = |h: HWND, r: Rect, old: Rect, rich: bool| {
+                if h.is_null() || (resizing && r == old) {
                     return;
                 }
                 let host = if h == self.editor.get() {
@@ -483,28 +512,16 @@ impl Frame {
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
-                SetWindowPos(
-                    host,
-                    null_mut(),
-                    r.x,
-                    r.y,
-                    r.w,
-                    r.h,
-                    (if rich { SWP_NOZORDER } else { 0 }) | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-                if rich {
-                    let mut client = RECT::default();
-                    GetClientRect(h, &mut client);
-                    SendMessageW(h, EM_SETRECTNP, 0, (&client as *const RECT) as isize);
-                    InvalidateRect(h, null(), 0);
-                    if h == self.editor.get() && self.screen.borrow().settings.wrap {
-                        Edit(h).hide_horizontal_bar();
-                    }
+                let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                if rich || resizing {
+                    flags |= SWP_NOZORDER;
                 }
+                moves.push((host, r, flags));
             };
-            if !search_only {
-                place(self.editor.get(), layout.editor, true);
-                place(self.preview.get(), layout.preview, true);
+            let previous = self.layout.borrow();
+            if mode != Arrange::Search {
+                place(self.editor.get(), layout.editor, previous.editor, true);
+                place(self.preview.get(), layout.preview, previous.preview, true);
             }
             let field = |r: Rect, left: i32| {
                 if r.w <= 0 {
@@ -516,61 +533,157 @@ impl Frame {
             if let Some(sbar) = &self.sidebar {
                 let panes = &layout.panes;
                 // Keep stationary list boxes in place, including their Z order.
-                let last = self.layout.borrow().panes.book_list;
+                let last = previous.panes.book_list;
                 if last != panes.book_list {
-                    place(sbar.books, panes.book_list, false);
-                    if last.w != panes.book_list.w {
-                        InvalidateRect(sbar.books, null(), 0);
-                    }
+                    place(sbar.books, panes.book_list, last, false);
                 }
-                place(sbar.title, panes.title_field, false);
-                let empty = self
-                    .screen
-                    .borrow()
-                    .pro
-                    .as_ref()
-                    .is_none_or(|v| v.notes.is_empty());
                 place(
-                    sbar.notes,
-                    if empty {
-                        Rect::default()
-                    } else {
-                        panes.note_list
-                    },
+                    sbar.title,
+                    panes.title_field,
+                    previous.panes.title_field,
                     false,
                 );
-                if self.layout.borrow().panes.note_list.w != panes.note_list.w {
+                let screen = self.screen.borrow();
+                let pro = screen.pro.as_ref().unwrap();
+                if !pro.notes.is_empty() {
+                    place(sbar.notes, panes.note_list, previous.panes.note_list, false);
+                } else if !resizing {
+                    ShowWindow(sbar.notes, SW_HIDE);
+                }
+                let filter = |rect| {
+                    let mut r = field(rect, 30);
+                    if pro.filtering && r.w > 0 {
+                        r.w -= s.px(23);
+                    }
+                    r
+                };
+                place(
+                    sbar.filter,
+                    filter(panes.filter),
+                    filter(previous.panes.filter),
+                    false,
+                );
+            }
+            let card = layout.overlay;
+            place(self.overlay, card, previous.overlay, false);
+            place(
+                self.query,
+                field(layout.find_box, 35),
+                field(previous.find_box, 35),
+                false,
+            );
+            place(
+                self.replacement,
+                field(layout.replace_box, 11),
+                field(previous.replace_box, 11),
+                false,
+            );
+            place_children(&moves);
+            // Once initialized, Rich Edit tracks the client rectangle itself
+            // on WM_SIZE, including at non-default zoom levels.
+            if mode == Arrange::Full {
+                for (h, pane) in [
+                    (self.editor.get(), layout.editor),
+                    (self.preview.get(), layout.preview),
+                ] {
+                    if !h.is_null() && pane.w > 0 && pane.h > 0 {
+                        let mut client = RECT::default();
+                        GetClientRect(h, &mut client);
+                        SendMessageW(h, EM_SETRECTNP, 0, (&client as *const RECT) as isize);
+                        InvalidateRect(h, null(), 0);
+                    }
+                }
+            }
+            let editor = self.editor.get();
+            if !editor.is_null() && layout.editor.w > 0 && self.screen.borrow().settings.wrap {
+                Edit(editor).hide_horizontal_bar();
+            }
+            if let Some(sbar) = &self.sidebar {
+                if previous.panes.book_list.w != layout.panes.book_list.w {
+                    InvalidateRect(sbar.books, null(), 0);
+                }
+                if previous.panes.note_list.w != layout.panes.note_list.w {
                     InvalidateRect(sbar.notes, null(), 0);
                 }
-                let mut r = field(panes.filter, 30);
-                if self
-                    .screen
-                    .borrow()
-                    .pro
-                    .as_ref()
-                    .is_some_and(|v| v.filtering)
-                {
-                    r.w -= s.px(23);
-                }
-                place(sbar.filter, r, false);
-                if panes.books.w == 0 && sbar.contains(GetFocus()) {
+                if layout.panes.books.w == 0 && sbar.contains(GetFocus()) {
                     self.focus_body();
                 }
                 sbar.position_rename(&layout, &self.screen.borrow());
             }
-            let card = layout.overlay;
-            place(self.overlay, card, false);
-            if card.w > 0 {
+            if card.w > 0
+                && (!resizing || card.w != previous.overlay.w || card.h != previous.overlay.h)
+            {
                 let region = CreateRoundRectRgn(0, 0, card.w + 1, card.h + 1, s.px(20), s.px(20));
                 if !region.is_null() && SetWindowRgn(self.overlay, region, 1) == 0 {
                     DeleteObject(region);
                 }
             }
-            place(self.query, field(layout.find_box, 35), false);
-            place(self.replacement, field(layout.replace_box, 11), false);
-            self.refresh_tools(&layout);
+            let dragging = resizing && self.pressed.get().is_some_and(Cmd::divider);
+            if !dragging && (!resizing || previous.buttons != layout.buttons) {
+                self.refresh_tools(&layout);
+            }
+            if dragging && previous.area == layout.area {
+                self.invalidate_dividers(&previous, &layout);
+            } else {
+                self.invalidate();
+            }
+            drop(previous);
             self.layout.replace(layout);
-            self.invalidate();
+            if dragging {
+                // Present before processing more mouse input. Windows can
+                // coalesce moves while we paint instead of starving WM_PAINT.
+                RedrawWindow(
+                    self.hwnd,
+                    null(),
+                    null_mut(),
+                    RDW_UPDATENOW | RDW_ALLCHILDREN,
+                );
+            }
+        }
+    }
+
+    unsafe fn invalidate_dividers(&self, old: &Layout, new: &Layout) {
+        // Windows already invalidates the areas uncovered by child windows.
+        // The frame owns the divider lines and the moving sidebar headers.
+        for cmd in [Cmd::BooksDivider, Cmd::NotesDivider, Cmd::Divider] {
+            let before = old.button(cmd);
+            let after = new.button(cmd);
+            if before != after {
+                for r in [before, after].into_iter().flatten() {
+                    InvalidateRect(self.hwnd, &r.raw(), 0);
+                }
+            }
+        }
+        if old.body != new.body {
+            let top = new.title.bottom();
+            let empty = self
+                .screen
+                .borrow()
+                .pro
+                .as_ref()
+                .is_some_and(|v| v.notes.is_empty() || v.note.is_none());
+            let bottom = if empty { new.status.y } else { new.body.y };
+            InvalidateRect(
+                self.hwnd,
+                &Rect::new(0, top, new.area.w, bottom - top).raw(),
+                0,
+            );
+        }
+    }
+
+    unsafe fn divider_drag(&self, active: bool) {
+        // Composite the native children into one frame while tracking the
+        // pointer. Restore normal independent painting for typing and scrolling.
+        let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
+        if active {
+            KillTimer(self.hwnd, RESIZE_TIMER);
+            SendMessageW(self.tips, TTM_ACTIVATE, 0, 0);
+            SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style | WS_EX_COMPOSITED) as i32);
+        } else {
+            SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style & !WS_EX_COMPOSITED) as i32);
+            self.refresh_tools(&self.layout.borrow());
+            SendMessageW(self.tips, TTM_ACTIVATE, 1, 0);
+            queue(self.hwnd, Event::Resized);
         }
     }
 
@@ -1077,7 +1190,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         WM_DROPFILES => queue(hwnd, Event::Files(shell::dropped_files(wp as _))),
         WM_MOVE => frame.invalidate(),
         WM_SIZE if wp != SIZE_MINIMIZED as usize => {
-            frame.reflow();
+            frame.arrange(Arrange::Resize);
             SetTimer(hwnd, RESIZE_TIMER, 160, None);
         }
         WM_DPICHANGED => {
@@ -1240,15 +1353,6 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             if frame.track_drag(pt, false) {
                 return 0;
             }
-            let mut track = TRACKMOUSEEVENT {
-                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                hwndTrack: hwnd,
-                dwFlags: TME_LEAVE | if nonclient { TME_NONCLIENT } else { 0 },
-                ..Default::default()
-            };
-            TrackMouseEvent(&mut track);
-            let hit = frame.layout.borrow().hit(pt.x, pt.y);
-            frame.update_hover(hit);
             if let Some(cmd @ (Cmd::BooksDivider | Cmd::NotesDivider)) = frame
                 .pressed
                 .get()
@@ -1279,8 +1383,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                     .is_some_and(|v| v.widths != widths)
                 {
                     frame.screen.borrow_mut().pro.as_mut().unwrap().widths = widths;
-                    frame.reflow();
-                    SetTimer(hwnd, RESIZE_TIMER, 140, None);
+                    frame.arrange(Arrange::Resize);
                 }
                 SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
             } else if frame.pressed.get() == Some(Cmd::Divider) {
@@ -1288,10 +1391,19 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                 let split = ((pt.x - body.x) * 1000 / body.w.max(1)).clamp(250, 750);
                 if frame.screen.borrow().split != split {
                     frame.screen.borrow_mut().split = split;
-                    frame.reflow();
-                    SetTimer(hwnd, RESIZE_TIMER, 140, None);
+                    frame.arrange(Arrange::Resize);
                 }
                 SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
+            } else {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    hwndTrack: hwnd,
+                    dwFlags: TME_LEAVE | if nonclient { TME_NONCLIENT } else { 0 },
+                    ..Default::default()
+                };
+                TrackMouseEvent(&mut track);
+                let hit = frame.layout.borrow().hit(pt.x, pt.y);
+                frame.update_hover(hit);
             }
             if nonclient {
                 return DefWindowProcW(hwnd, msg, wp, lp);
@@ -1320,6 +1432,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             if hit.is_some() {
                 SetCapture(hwnd);
             }
+            if hit.is_some_and(Cmd::divider) {
+                if GetCapture() != hwnd {
+                    frame.pressed.set(None);
+                    return 0;
+                }
+                frame.divider_drag(true);
+            }
             if let Some(Cmd::Tab(index)) = hit {
                 frame.start_tab_drag(index, pt);
             }
@@ -1340,6 +1459,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             frame.end_drag(true);
             let hit = frame.layout.borrow().hit(pt.x, pt.y);
             let old = frame.pressed.take();
+            if old.is_some_and(Cmd::divider) {
+                frame.divider_drag(false);
+                frame.update_hover(hit);
+            }
             if GetCapture() == hwnd {
                 ReleaseCapture();
             }
@@ -1352,7 +1475,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         }
         WM_CAPTURECHANGED => {
             frame.end_drag(false);
-            if frame.pressed.take().is_some() {
+            if let Some(cmd) = frame.pressed.take() {
+                if cmd.divider() {
+                    frame.divider_drag(false);
+                }
                 frame.invalidate();
             }
         }
@@ -1390,6 +1516,54 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn divider_drags_resize_native_controls_and_restore_painting_on_capture_loss() {
+        let _guard = edit::test_ui();
+        let (_data, mut window) = crate::window::tests::test_pro();
+        window.set_view(View::Split).unwrap();
+        window.quick_zoom(150);
+        let frame = &window.frame;
+        let hwnd = frame.hwnd;
+        let s = frame.scale.get();
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                0,
+                0,
+                s.px(1280),
+                s.px(720),
+                SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
+            );
+            let style = || GetWindowLongW(hwnd, GWL_EXSTYLE);
+            let initial = style();
+            for cmd in [Cmd::BooksDivider, Cmd::NotesDivider, Cmd::Divider] {
+                let grip = frame.layout.borrow().button(cmd).unwrap();
+                let start = ((grip.mid_y() << 16) | grip.mid_x()) as isize;
+                let end = start + s.px(48) as isize;
+                SendMessageW(hwnd, WM_LBUTTONDOWN, 1, start);
+                assert_eq!(GetCapture(), hwnd);
+                assert_ne!(style() as u32 & WS_EX_COMPOSITED, 0);
+                SendMessageW(hwnd, WM_MOUSEMOVE, 1, end);
+                assert!(frame.layout.borrow().button(cmd).unwrap().x > grip.x);
+                for child in [frame.editor.get(), frame.preview.get()] {
+                    let mut client = RECT::default();
+                    let mut text = RECT::default();
+                    GetClientRect(child, &mut client);
+                    SendMessageW(child, EM_GETRECT, 0, (&mut text as *mut RECT) as isize);
+                    assert_eq!((text.right, text.bottom), (client.right, client.bottom));
+                }
+                if cmd == Cmd::NotesDivider {
+                    ReleaseCapture();
+                } else {
+                    SendMessageW(hwnd, WM_LBUTTONUP, 0, end);
+                }
+                assert_eq!(style(), initial);
+                assert!(frame.pressed.get().is_none());
+            }
+        }
+    }
 
     #[test]
     fn pro_keeps_a_border_when_positioned_at_a_corner_without_snap() {

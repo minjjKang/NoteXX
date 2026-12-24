@@ -463,7 +463,8 @@ impl App {
                 window.frame.status();
             }
             Event::Scroll => window.scroll(),
-            Event::Resized | Event::RefreshPreview => window.render(false)?,
+            Event::Resized => window.resized()?,
+            Event::RefreshPreview => window.render(false)?,
             Event::Files(paths) => {
                 self.open_files(i, paths, false)?;
                 self.update_dirty(mode);

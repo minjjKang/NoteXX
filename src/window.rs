@@ -153,7 +153,8 @@ pub struct Window {
     index: std::cell::RefCell<TextIndex>,
     scroll_map: std::cell::RefCell<markdown::ScrollMap>,
     tasks: std::cell::RefCell<Vec<(i32, i32, bool)>>,
-    width_dependent: std::cell::Cell<bool>,
+    // Only tables and images bake the available width into the RTF.
+    preview_width_twips: std::cell::Cell<Option<i32>>,
 }
 
 impl Drop for Window {
@@ -185,7 +186,7 @@ impl Window {
             index: std::cell::RefCell::default(),
             scroll_map: std::cell::RefCell::default(),
             tasks: Default::default(),
-            width_dependent: std::cell::Cell::new(false),
+            preview_width_twips: std::cell::Cell::new(None),
         })
     }
     pub fn mode(&self) -> Mode {
@@ -792,6 +793,31 @@ impl Window {
         };
         ed.style(font, colors.ink, colors.accent, source.as_deref())
     }
+    fn preview_width(&self) -> i32 {
+        let width = self.frame.layout.borrow().preview.w;
+        let zoom = self.frame.screen.borrow().settings.zoom;
+        (self.frame.scale.get().dip(width) - 65).max(100) * 1500 / zoom
+    }
+    pub fn resized(&self) -> io::Result<()> {
+        if self.panel()
+            || !self.has_document()
+            || !matches!(self.view(), View::Split | View::Preview)
+        {
+            return Ok(());
+        }
+        // Rich Edit wraps the existing text during WM_SIZE. Restreaming it
+        // would also discard the user's preview selection.
+        if self
+            .preview_width_twips
+            .get()
+            .is_some_and(|old| old != self.preview_width())
+        {
+            self.render(false)?;
+        } else {
+            self.scroll();
+        }
+        Ok(())
+    }
     pub fn render(&self, reset: bool) -> io::Result<()> {
         if self.view() == View::Write || self.panel() || !self.has_document() {
             return Ok(());
@@ -803,10 +829,9 @@ impl Window {
             return self.style_source(true);
         }
         self.ensure_preview()?;
-        let width = self.frame.layout.borrow().preview.w;
+        let twips = self.preview_width();
         let d = self.frame.screen.borrow();
         let dark = d.dark;
-        let twips = (self.frame.scale.get().dip(width) - 65).max(100) * 1500 / d.settings.zoom;
         let zoom = d.settings.zoom;
         let font = d.settings.font;
         drop(d);
@@ -827,7 +852,8 @@ impl Window {
             preview.top_character()
         };
         preview.set_preview(&rtf.rtf, position, font)?;
-        self.width_dependent.set(rtf.has_table || rtf.has_image);
+        self.preview_width_twips
+            .set((rtf.has_table || rtf.has_image).then_some(twips));
         let units = preview.units(false)?;
         let mut tasks = self.tasks.borrow_mut();
         tasks.clear();
@@ -944,7 +970,7 @@ impl Window {
         {
             Edit(self.frame.preview.get()).zoom(zoom);
             // Table tab stops and image sizes depend on the available width in twips.
-            if self.width_dependent.get() {
+            if self.preview_width_twips.get().is_some() {
                 self.frame.preview_later();
             }
         }
@@ -1357,6 +1383,33 @@ pub(crate) mod tests {
         assert_eq!(w.current(), 0);
         assert_eq!(w.frame.screen.borrow().tabs.len(), 2);
     }
+    #[test]
+    fn resize_preserves_preview_selection_and_reflows_tables_only_at_new_widths() {
+        let _guard = crate::edit::test_ui();
+        let (_data, mut w) = test_pro();
+        w.source().replace("일반 본문");
+        w.set_view(View::Split).unwrap();
+        let preview = Edit(w.frame.preview.get());
+        let resize = |split| {
+            w.frame.screen.borrow_mut().split = split;
+            w.frame.reflow();
+            w.resized().unwrap();
+        };
+        preview.select(0, 2);
+        resize(350);
+        assert_eq!(preview.selected().unwrap(), "일반");
+
+        w.source().replace("\r\r|A|B|\r|-|-|\r|1|2|");
+        w.render(false).unwrap();
+        let original = w.preview_width_twips.get().unwrap();
+        preview.select(0, 2);
+        resize(350);
+        assert_eq!(preview.selected().unwrap(), "일반");
+        resize(600);
+        assert_ne!(w.preview_width(), original);
+        assert_eq!(w.preview_width_twips.get(), Some(w.preview_width()));
+    }
+
     #[test]
     fn styled_source_and_task_clicks() {
         let _guard = crate::edit::test_ui();
