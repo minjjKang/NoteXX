@@ -870,24 +870,16 @@ impl Window {
         } else {
             preview.top_character()
         };
-        preview.set_preview(&rtf.rtf, position, font)?;
+        let units = preview.set_preview(
+            &rtf.rtf,
+            position,
+            font,
+            &rtf.tasks,
+            &mut self.tasks.borrow_mut(),
+        )?;
         self.preview_width_twips
             .set((rtf.has_table || rtf.has_image).then_some(twips));
-        let units = preview.units(false)?;
-        let mut tasks = self.tasks.borrow_mut();
-        tasks.clear();
-        let mut iter = rtf.tasks.into_iter().peekable();
-        let mut start = 0;
-        for (i, line) in units.split(|&ch| ch == 13).enumerate() {
-            if let Some((_, src, done)) = iter.next_if(|t| t.0 == i) {
-                let mark = if done { '☑' } else { '☐' } as u16;
-                if let Some(col) = line.iter().position(|&c| c == mark) {
-                    tasks.push(((start + col) as i32, src, done));
-                }
-            }
-            start += line.len() + 1;
-        }
-        drop(tasks);
+
         preview.zoom(zoom);
         self.scroll_map.replace(markdown::ScrollMap::build(
             self.source().len(),

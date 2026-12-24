@@ -139,12 +139,15 @@ struct Writer {
 }
 
 impl Writer {
+    fn left(&self) -> usize {
+        self.lists.len().min(12) * 320 + self.quote.min(10) * 260
+    }
     fn start(&mut self, mut kind: &str) {
         if !self.starts.is_empty() {
             self.out.push_str(r"\par ");
         }
         self.starts.push(self.offset);
-        let left = self.lists.len().min(12) * 320 + self.quote.min(10) * 260;
+        let left = self.left();
         if kind.is_empty() {
             kind = if self.lists.is_empty() {
                 r"\sa125"
@@ -162,7 +165,7 @@ impl Writer {
             self.out.push_str(r"\i\cf3");
         }
         if self.bullet.is_some() {
-            write!(self.out, r"\fi-300\tx{left}").unwrap();
+            self.out.push_str(r"\fi-300");
         }
         self.out.push(' ');
         if self.quote > 0 && self.bullet.is_none() {
@@ -234,7 +237,7 @@ pub fn render_with_font(
     } else {
         out.push_str("Arial");
     }
-    out.push_str(r";}}{\colortbl;");
+    out.push_str(r";}{\f1\fnil\fcharset0 Segoe UI Symbol;}}{\colortbl;");
     let mut base = format!(r"\f0\fs{}", font.size as i32 * 2);
     if font.style.bold() {
         base.push_str(r"\b");
@@ -413,11 +416,26 @@ pub fn render_with_font(
                 cp_task += input[byte_task..range.start].encode_utf16().count() as i32;
                 byte_task = range.start;
                 tasks.push((w.starts.len().saturating_sub(1), cp_task + 1, done));
-                w.bullet = Some(if done { "☑" } else { "☐" }.into());
-                w.marker();
+                w.bullet = None;
+                let indent = i32::from(font.size) * 28;
+                let size = (i32::from(font.size) * 18 + 5) / 10;
+                let left = w.left();
+                let label = left as i32 - 300 + indent;
+                let color = if done { 2 } else { 3 };
+                write!(
+                    w.out,
+                    r"\ql\li{label}\fi-{indent}\tx{label}{{\f1\fs{size}\cf{color}\b0\i0 "
+                )
+                .unwrap();
+                escape(&mut w.out, if done { "☑" } else { "☐" });
+                w.out.push_str(r"}\tab ");
             }
             _ => (),
         }
+    }
+    // Rich Edit needs a paragraph terminator to retain the final hanging indent.
+    if tasks.last().is_some_and(|t| t.0 + 1 == w.starts.len()) {
+        w.out.push_str(r"\par");
     }
     w.out.push('}');
     // CommonMark byte offsets and Rich Edit UTF-16 character positions differ.

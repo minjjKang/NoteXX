@@ -328,19 +328,60 @@ impl Edit {
         self.set_modified(false);
         Ok(())
     }
-    pub fn set_preview(self, rtf: &str, position: i32, font: Font) -> io::Result<()> {
+    pub fn set_preview(
+        self,
+        rtf: &str,
+        position: i32,
+        font: Font,
+        markers: &[(usize, i32, bool)],
+        tasks: &mut Vec<(i32, i32, bool)>,
+    ) -> io::Result<Vec<u16>> {
         let visible = unsafe { IsWindowVisible(self.0) != 0 };
         if visible {
             self.send(WM_SETREDRAW, 0, 0);
         }
-        let result = self.stream(rtf.as_bytes(), SF_RTF);
-        let cf = CharFormat {
-            size: size_of::<CharFormat>() as u32,
-            mask: CFM_FACE,
-            face: font.face,
-            ..Default::default()
-        };
-        self.send(EM_SETCHARFORMAT, 4, (&cf as *const CharFormat) as isize);
+        let result = self.stream(rtf.as_bytes(), SF_RTF).and_then(|_| {
+            let units = self.units(false)?;
+
+            tasks.clear();
+            let mut iter = markers.iter().copied().peekable();
+            let mut start = 0;
+            for (i, line) in units.split(|&ch| ch == 13).enumerate() {
+                if let Some((_, src, done)) = iter.next_if(|t| t.0 == i) {
+                    let mark = if done { '☑' } else { '☐' } as u16;
+                    if let Some(col) = line.iter().position(|&c| c == mark) {
+                        tasks.push(((start + col) as i32, src, done));
+                    }
+                }
+                start += line.len() + 1;
+            }
+
+            // The RTF font table already sets ASCII families. For localized
+            // family names, apply the UTF-16 face only between task symbols.
+            if tasks.is_empty() || !font.name().is_ascii() {
+                let cf = CharFormat {
+                    size: size_of::<CharFormat>() as u32,
+                    mask: CFM_FACE,
+                    face: font.face,
+                    ..Default::default()
+                };
+                let apply =
+                    |scope| self.send(EM_SETCHARFORMAT, scope, (&cf as *const CharFormat) as isize);
+                if tasks.is_empty() {
+                    apply(4);
+                } else {
+                    let mut start = 0;
+                    for end in tasks.iter().map(|t| t.0).chain([units.len() as i32]) {
+                        if start < end {
+                            self.select(start, end);
+                            apply(1);
+                        }
+                        start = end + 1;
+                    }
+                }
+            }
+            Ok(units)
+        });
         self.select(0, 0);
         if visible {
             self.send(WM_SETREDRAW, 1, 0);
@@ -932,11 +973,45 @@ mod tests {
         });
     }
     #[test]
+    fn task_symbols_keep_their_face_and_align_labels() {
+        hidden_control(true, |ed| {
+            unsafe {
+                MoveWindow(ed.0, 0, 0, 500, 240, 1);
+            }
+            for face in ["Consolas", "맑은 고딕"] {
+                let font = Font {
+                    face: crate::font::family(face).unwrap(),
+                    ..Font::default()
+                };
+                let doc = crate::markdown::render_with_font(
+                    "- [ ] 자료\r- [x] 완료",
+                    false,
+                    5000,
+                    font,
+                    crate::accent::colors(false),
+                );
+                let mut tasks = Vec::new();
+                ed.set_preview(&doc.rtf, 0, font, &doc.tasks, &mut tasks)
+                    .unwrap();
+                assert_eq!(ed.text().unwrap(), "☐\t자료\r☑\t완료");
+                assert_eq!(tasks.len(), 2);
+                assert_eq!(ed.point(2).x, ed.point(7).x);
+                for (pos, _, _) in tasks {
+                    ed.select(pos, pos + 1);
+                    assert_eq!(ed.test_font(true).0, "Segoe UI Symbol");
+                    ed.select(pos + 2, pos + 3);
+                    assert_eq!(ed.test_font(true).0, face);
+                }
+            }
+        });
+    }
+    #[test]
     fn native_rtf_renders_hangul() {
         hidden_control(true, |ed| {
             let rtf =
                 crate::markdown::render("# NoteXX 💡\r\r**진하게**\r\r- [x] 완료", true, 4200);
-            ed.set_preview(&rtf.rtf, 0, Font::default()).unwrap();
+            ed.set_preview(&rtf.rtf, 0, Font::default(), &rtf.tasks, &mut Vec::new())
+                .unwrap();
             let text = ed.text().unwrap();
             assert!(text.starts_with("NoteXX 💡"), "{text:?}");
             assert!(text.contains("진하게"));
