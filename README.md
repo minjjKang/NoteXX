@@ -64,7 +64,7 @@ Windows 11 x64용 한국어 텍스트·Markdown 편집기입니다. 실행 파�
 
 ## MSI 설치와 Win+R 연결
 
-- Windows 11 x64에서 `NoteXX-1.4.0-x64.msi`를 실행하세요. 테스트 인증서 등록은 필요 없습니다. 이 버전은 코드 서명이 없어 Windows에서 알 수 없는 게시자로 표시될 수 있습니다.
+- Windows 11 x64에서 `NoteXX-1.5.0-x64.msi`를 실행하세요. 테스트 인증서 등록은 필요 없습니다. 이 버전은 코드 서명이 없어 Windows에서 알 수 없는 게시자로 표시될 수 있습니다.
 - 기존 MSI 사용자는 작업을 저장하고 알림 영역에서 **완전히 종료**한 뒤 새 MSI를 실행하거나 앱 설정에서 업데이트를 확인하세요.
 - MSIX 테스트판을 설치했다면 문서와 `%LOCALAPPDATA%\NoteXX` 폴더를 백업하고 앱을 완전히 종료한 다음, Windows **설치된 앱**에서 테스트판을 제거하고 MSI를 설치하세요. MSIX와 MSI 간에는 자동 전환이 지원되지 않습니다.
 - MSI 설치 후 **Win+R**에서 `notexx`를 입력하면 실행됩니다. 포터블을 사용하거나 경로가 달라졌다면 **설정 → Win + R에서 notexx 연결**을 켜서 현재 실행 파일을 등록하세요. 이 스위치를 끄면 현재 앱의 연결을 제거하며 MSI 재설치나 업데이트 때 다시 등록됩니다.
@@ -125,6 +125,6 @@ Rust 개발 환경이 없는 경우 다음 명령으로 이 폴더 안에만 빌
 cargo test --locked -- --include-ignored
 ```
 
-패키징에는 WiX Toolset 3.14.1이 필요합니다. `-Package`를 사용하기 전에 [WiX 바이너리](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm)를 `.tools\wix`에 풉니다. GitHub 정식 릴리스의 태그는 `v1.4.0`, 설치 파일은 `NoteXX-1.4.0-x64.msi` 형식으로 Cargo.toml 버전과 일치해야 합니다. 패키징 시 생성되는 `dist/latest.json`을 MSI, 포터블 ZIP과 함께 정식 릴리스에 첨부하세요. 앱은 [최신 릴리스의 메타데이터](https://github.com/minjjKang/NoteXX/releases/latest/download/latest.json)를 직접 내려받습니다. MSI 파일이 변경되면 게시 전에 메타데이터도 다시 생성해야 합니다.
+패키징에는 WiX Toolset 3.14.1이 필요합니다. `-Package`를 사용하기 전에 [WiX 바이너리](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm)를 `.tools\wix`에 풉니다. GitHub 정식 릴리스의 태그는 `v1.5.0`, 설치 파일은 `NoteXX-1.5.0-x64.msi` 형식으로 Cargo.toml 버전과 일치해야 합니다. 패키징 시 생성되는 `dist/latest.json`을 MSI, 포터블 ZIP과 함께 정식 릴리스에 첨부하세요. 앱은 [최신 릴리스의 메타데이터](https://github.com/minjjKang/NoteXX/releases/latest/download/latest.json)를 직접 내려받습니다. MSI 파일이 변경되면 게시 전에 메타데이터도 다시 생성해야 합니다.
 
 위 선택 테스트 중 탭 이동 검사는 Windows 데스크톱에 테스트 창 세 개를 잠시 표시합니다. 셸 실행 경로 검사는 고유한 임시 App Paths 이름을 사용한 뒤 제거합니다. 실제 `notepad.exe` 연결은 건드리지 않습니다. 라이브러리 고지는 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)에 있습니다.
