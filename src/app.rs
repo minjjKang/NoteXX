@@ -599,10 +599,16 @@ impl App {
                 window: self.recent_light().is_some(),
                 ..Default::default()
             })?,
-            Cmd::OpenPro => self.launch(Launch {
-                mode: Mode::Pro,
-                ..Default::default()
-            })?,
+            Cmd::OpenPro => {
+                let pro = self.pro_window()?;
+                if self.windows[i].empty_session() {
+                    self.close_window(i, Some(self.windows[pro].hwnd()))?;
+                    self.update_dirty(Mode::Light);
+                } else {
+                    self.show(pro);
+                    self.update_dirty(Mode::Pro);
+                }
+            }
             Cmd::CopyToPro => {
                 let (title, text) = self.windows[i].note_copy()?;
                 let j = self.pro_window()?;
@@ -627,12 +633,12 @@ impl App {
                     self.open_files(i, files, false)?;
                 }
             }
-            Cmd::CloseWindow => self.close_window(i)?,
+            Cmd::CloseWindow => self.close_window(i, None)?,
             Cmd::Close if mode == Mode::Pro => {
                 if self.windows[i].panel() {
                     self.windows[i].toggle_panel()?;
                 } else {
-                    self.close_window(i)?;
+                    self.close_window(i, None)?;
                 }
             }
             Cmd::CloseTab(_) | Cmd::Close => {
@@ -642,7 +648,7 @@ impl App {
                     self.windows[i].current()
                 };
                 if self.windows[i].close_tab(idx)? {
-                    self.close_window(i)?;
+                    self.close_window(i, None)?;
                 }
             }
             Cmd::Quit => {
@@ -782,7 +788,7 @@ impl App {
         self.running = false;
         Ok(())
     }
-    fn close_window(&mut self, i: usize) -> io::Result<()> {
+    fn close_window(&mut self, i: usize, activate: Option<HWND>) -> io::Result<()> {
         let last = self.windows.len() == 1;
         let light_session = self.sole_light() == Some(i);
         if light_session {
@@ -814,7 +820,9 @@ impl App {
             self.running = false;
         } else {
             self.windows.remove(i);
-            if let Some(j) = self.windows.iter().rposition(|w| w.frame.visible()) {
+            if let Some(j) = activate.and_then(|hwnd| self.index(hwnd)) {
+                self.show(j);
+            } else if let Some(j) = self.windows.iter().rposition(|w| w.frame.visible()) {
                 self.show(j);
             } else if !self.resident.tray {
                 self.show(self.windows.len() - 1);
@@ -1381,6 +1389,32 @@ mod tests {
         let display = app.windows[other].frame.screen.borrow();
         assert_eq!(display.tabs[2].name, "마지막 수정");
         assert!(display.tabs[2].dirty);
+    }
+
+    #[test]
+    fn opening_pro_closes_only_the_empty_light_window_that_requested_it() {
+        let _guard = edit::test_ui();
+        init_ui();
+        let data = Scratch::new();
+        let resident = Resident::acquire(&Launch::default()).unwrap().unwrap();
+        let mut app = App::new(resident, Settings::default(), data.0.join("session.dat"));
+        let light = app.new_window().unwrap();
+        app.command(light, Cmd::OpenPro).unwrap();
+        assert_eq!(app.windows.len(), 1);
+        assert_eq!(app.windows[0].mode(), Mode::Pro);
+        let pro = app.windows[0].hwnd();
+
+        let empty = app.new_window().unwrap();
+        let work = app.new_window().unwrap();
+        app.windows[work].source().replace("작업 중");
+        app.command(work, Cmd::OpenPro).unwrap();
+        assert_eq!(app.windows.len(), 3);
+        app.show(work);
+        app.command(empty, Cmd::OpenPro).unwrap();
+        assert_eq!(app.windows.len(), 2);
+        assert_eq!(app.last, pro);
+        let work = app.sole_light().unwrap();
+        assert_eq!(app.windows[work].source().text().unwrap(), "작업 중");
     }
 
     #[test]
