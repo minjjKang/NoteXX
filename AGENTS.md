@@ -10,6 +10,8 @@ Keep icons and the application manifest in `assets/`, user documentation in `doc
 
 Run commands from the repository root in PowerShell. Use Rust 1.85 or newer with a Windows linker. If needed, add `-LocalRust` to a build script invocation to install and use a repository-local toolchain.
 
+Before building, check whether NoteXX is running, including in the notification area. If it is, use **완전히 종료** (or send `WM_CLOSE` to the resident window defined in `src/shell.rs`) and wait for the process to exit so the build updates `dist\NoteXX.exe`. Respect save prompts and never force termination or discard unsaved changes.
+
 - `cargo run --locked` builds and launches the debug editor.
 - `cargo test --locked` runs the default unit tests.
 - `.\build.ps1 -Check` checks formatting, runs Clippy with warnings treated as errors, runs tests, and builds the release executable in `dist/`.
