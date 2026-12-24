@@ -1,5 +1,6 @@
 //! Geometry shared by painting, hit testing, popup placement and accessibility hints.
 use crate::{
+    accent::Accent,
     command::{Cmd, LibraryCmd as Lib, Menu, Mode, Search, View},
     markdown::Mark,
     settings::{Settings, Theme},
@@ -138,6 +139,7 @@ pub struct Display {
     pub settings_open: bool,
     pub font_page: bool,
     pub dark: bool,
+    pub applied_accent: Option<crate::accent::Colors>,
     pub settings: Settings,
     pub alias: bool,
     pub notexx_alias: bool,
@@ -668,8 +670,8 @@ impl Layout {
             ));
             return;
         }
-        let pitch = ((self.area.h - first - p(12)) / 7).clamp(p(29), p(85));
-        for i in 0..7 {
+        let pitch = ((self.area.h - first - p(12)) / 8).clamp(p(23), p(85));
+        for i in 0..8 {
             let card = Rect::new(
                 x,
                 first + i * pitch,
@@ -677,19 +679,22 @@ impl Layout {
                 pitch - if pitch < p(36) { p(1) } else { p(5) },
             );
             self.cards.push(card);
-            if i == 0 {
+            if i < 2 {
                 let tw = if width >= p(680) { p(78) } else { p(66) };
-                for (j, theme) in [Theme::System, Theme::Light, Theme::Dark]
-                    .into_iter()
-                    .enumerate()
-                {
+                let choices = if i == 0 {
+                    [Theme::System, Theme::Light, Theme::Dark].map(Cmd::Theme)
+                } else {
+                    [Accent::System, Accent::NoteXX, Accent::Custom].map(Cmd::Accent)
+                };
+                let height = p(28).min(card.h - p(8));
+                for (j, cmd) in choices.into_iter().enumerate() {
                     self.add(
-                        Cmd::Theme(theme),
+                        cmd,
                         Rect::new(
                             card.right() - p(16) - (3 - j as i32) * tw,
-                            card.mid_y() - p(14),
+                            card.mid_y() - height / 2,
                             tw,
-                            p(28),
+                            height,
                         ),
                     );
                 }
@@ -702,10 +707,10 @@ impl Layout {
                         Cmd::NoteXXAlias,
                         Cmd::Alias,
                         Cmd::Automatic,
-                    ][(i - 1) as usize],
+                    ][(i - 2) as usize],
                     card,
                 );
-                if i == 6 {
+                if i == 7 {
                     self.add(
                         Cmd::CheckUpdate,
                         Rect::new(card.right() - p(194), card.mid_y() - p(13), p(119), p(26)),
@@ -787,7 +792,7 @@ mod tests {
                     };
                     let l = Layout::build(scale.px(width), scale.px(height), scale, &d);
                     assert_eq!(l.button(Cmd::Tab(0)).unwrap().x, scale.px(10));
-                    assert_eq!(l.cards.len(), if font_page { 2 } else { 7 });
+                    assert_eq!(l.cards.len(), if font_page { 2 } else { 8 });
                     for c in &l.cards {
                         assert!(
                             c.y >= l.title.bottom() && c.bottom() <= l.area.h && c.w > 0 && c.h > 0
@@ -798,6 +803,16 @@ mod tests {
                             rect.x >= 0 && rect.right() <= l.area.w && rect.bottom() <= l.area.h
                         );
                         assert_eq!(l.hit(rect.mid_x(), rect.mid_y()), Some(cmd));
+                    }
+                    if !font_page {
+                        for mode in [Accent::System, Accent::NoteXX, Accent::Custom] {
+                            let r = l.button(Cmd::Accent(mode)).unwrap();
+                            let margin = scale.px(3);
+                            assert!(
+                                r.y - margin >= l.cards[1].y
+                                    && r.bottom() + margin <= l.cards[1].bottom()
+                            );
+                        }
                     }
                     if font_page {
                         let mut right = l.cards[0].x;

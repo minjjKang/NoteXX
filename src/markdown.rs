@@ -230,10 +230,23 @@ pub fn render_with_font(markdown: &str, dark: bool, width_twips: i32, font: Font
     if font.style.italic() {
         base.push_str(r"\i");
     }
+    let colors = crate::accent::colors(dark);
     let colors = if dark {
-        [0xf1f2f4, 0x71d6df, 0xb2bdc7, 0x303e47, 0x99e2d7]
+        [
+            0xf1f2f4,
+            colors.accent,
+            0xb2bdc7,
+            colors.soft,
+            colors.accent,
+        ]
     } else {
-        [0x20252a, 0x006d79, 0x566772, 0xeaf2f4, 0x065878]
+        [
+            0x20252a,
+            colors.accent,
+            0x566772,
+            colors.soft,
+            colors.accent,
+        ]
     };
     for c in colors {
         write!(
@@ -481,6 +494,15 @@ mod tests {
         assert_eq!(Mark::Heading(2).apply("# title").0, "## title");
         assert_eq!(Mark::Link.apply("💡").1, 5);
     }
+    #[test]
+    fn preview_uses_the_selected_accent_in_rgb_order() {
+        use crate::accent::{self, Accent};
+        accent::refresh(Accent::Custom, 0x820022);
+        let preview = render("# 제목", false, 3000);
+        accent::refresh(Accent::NoteXX, 0);
+        assert!(preview.rtf.contains(r"\red130\green0\blue34;"));
+    }
+
     #[test]
     fn render_blocks_inline_unicode() {
         let rtf = render(

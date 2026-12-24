@@ -263,12 +263,14 @@ impl Frame {
                 SendMessageW(tips, TTM_SETDELAYTIME, TTDT_INITIAL as usize, 520);
                 SendMessageW(tips, TTM_SETMAXTIPWIDTH, 0, scale.px(650) as isize);
             }
+            let dark = cfg.theme.dark();
             let frame = Rc::new(Self {
                 hwnd,
                 screen: RefCell::new(Display {
                     settings: cfg,
                     pro: sidebar.as_ref().map(|_| Default::default()),
-                    dark: cfg.theme.dark(),
+                    dark,
+                    applied_accent: Some(crate::accent::colors(dark)),
                     split: 500,
                     ..Default::default()
                 }),
@@ -834,6 +836,7 @@ impl Frame {
                     matches!(
                         cmd,
                         Cmd::Theme(_)
+                            | Cmd::Accent(_)
                             | Cmd::Wrap
                             | Cmd::Background
                             | Cmd::Automatic

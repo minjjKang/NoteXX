@@ -92,6 +92,7 @@ pub enum Cmd {
     Panel,
     Back,
     Theme(Theme),
+    Accent(crate::accent::Accent),
     FontPage,
     FontFamily,
     FontSize,

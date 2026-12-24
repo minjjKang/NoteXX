@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod accent;
 mod alias;
 mod app;
 mod command;

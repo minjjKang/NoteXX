@@ -1,4 +1,5 @@
 use crate::{
+    accent::{self, Accent},
     alias,
     command::{Cmd, LibraryCmd as Lib, Menu, Mode, Search, View},
     dialog, edit,
@@ -7,7 +8,7 @@ use crate::{
     frame,
     layout::TabTarget,
     markdown::Mark,
-    settings::{Settings, Theme},
+    settings::Settings,
     shell::{self, Launch, Resident, UNSAVED},
     window::{session, Window},
 };
@@ -77,6 +78,7 @@ impl App {
         edit::load_library()?;
         frame::register()?;
         let prefs = Settings::load();
+        accent::refresh(prefs.accent, prefs.custom_color);
         resident.set_tray(prefs.background);
         let mut app = Self::new(resident, prefs, session::path()?);
         let hidden = launch.mode == Mode::Light
@@ -367,10 +369,12 @@ impl App {
         if hwnd == self.resident.hwnd {
             match event {
                 Event::Launch(request) => self.launch(request)?,
-                Event::SystemTheme if self.prefs.theme == Theme::System => {
+                Event::SystemTheme => {
+                    let changed = self.prefs.accent == Accent::System
+                        && accent::refresh(self.prefs.accent, self.prefs.custom_color);
                     let dark = self.prefs.theme.dark();
                     for w in &self.windows {
-                        if w.frame.screen.borrow().dark != dark {
+                        if changed || w.frame.screen.borrow().dark != dark {
                             w.preferences(self.prefs, dark)?;
                         }
                     }
@@ -693,6 +697,7 @@ impl App {
                 }
             }
             Cmd::Theme(_)
+            | Cmd::Accent(_)
             | Cmd::Wrap
             | Cmd::Background
             | Cmd::FontFamily
@@ -877,6 +882,18 @@ impl App {
             }
             Cmd::FontReset => self.prefs.font = Font::default(),
             Cmd::Theme(theme) => self.prefs.theme = theme,
+            Cmd::Accent(mode) => {
+                if mode == Accent::Custom {
+                    let Some(color) =
+                        dialog::choose_color(self.windows[i].frame.hwnd, self.prefs.custom_color)?
+                    else {
+                        return Ok(());
+                    };
+                    self.prefs.custom_color = color;
+                }
+                self.prefs.accent = mode;
+                accent::refresh(mode, self.prefs.custom_color);
+            }
             Cmd::Automatic => self.prefs.automatic = !self.prefs.automatic,
             Cmd::Wrap => self.prefs.wrap = !self.prefs.wrap,
             Cmd::Background => {

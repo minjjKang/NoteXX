@@ -350,7 +350,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             queue(hwnd, Event::UpdateReady);
             0
         }
-        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
+        WM_DWMCOLORIZATIONCOLORCHANGED | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
             queue(hwnd, Event::SystemTheme);
             0
         }

@@ -1,3 +1,4 @@
+use crate::accent::Accent;
 use crate::document::{self, Stamp};
 use crate::font::{self, Font, Style, MAX_SIZE, MIN_SIZE};
 use std::{env, fs, io, path::PathBuf};
@@ -44,6 +45,8 @@ impl Theme {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub theme: Theme,
+    pub accent: Accent,
+    pub custom_color: u32,
     pub font: Font,
     pub background: bool,
     pub automatic: bool,
@@ -59,6 +62,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::System,
+            accent: Accent::System,
+            custom_color: 0x006f7b,
             font: Font::default(),
             background: true,
             automatic: true,
@@ -105,6 +110,19 @@ impl Settings {
                         _ => Theme::System,
                     }
                 }
+                "accent" => {
+                    cfg.accent = match value.trim() {
+                        "notexx" => Accent::NoteXX,
+                        "custom" => Accent::Custom,
+                        _ => Accent::System,
+                    }
+                }
+                "custom_color" => {
+                    let hex = value.trim();
+                    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        cfg.custom_color = u32::from_str_radix(hex, 16).unwrap();
+                    }
+                }
                 "automatic" => cfg.automatic = value.parse().unwrap_or(true),
                 "background" => cfg.background = value.parse().unwrap_or(true),
                 "font" => {
@@ -135,8 +153,14 @@ impl Settings {
     }
     fn serialize(self) -> String {
         format!(
-            "theme={}\nfont={}\nsize={}\nstyle={}\nautomatic={}\nbackground={}\nwrap={}\nzoom={}\nwidth={}\nheight={}\npro_width={}\npro_height={}\n",
+            "theme={}\naccent={}\ncustom_color={:06X}\nfont={}\nsize={}\nstyle={}\nautomatic={}\nbackground={}\nwrap={}\nzoom={}\nwidth={}\nheight={}\npro_width={}\npro_height={}\n",
             self.theme.name(),
+            match self.accent {
+                Accent::System => "system",
+                Accent::NoteXX => "notexx",
+                Accent::Custom => "custom",
+            },
+            self.custom_color,
             self.font.name(),
             self.font.size,
             self.font.style as u8,
@@ -171,6 +195,23 @@ mod tests {
         assert_eq!(cfg.font.name(), "Consolas");
         assert_eq!(cfg.font.size, MAX_SIZE);
         assert_eq!(cfg.font.style, Style::Regular);
+    }
+    #[test]
+    fn accent_is_independent_of_theme() {
+        assert_eq!(Settings::parse("theme=dark").accent, Accent::System);
+        assert_eq!(
+            Settings::parse("accent=bad\ncustom_color=1234567"),
+            Settings::default()
+        );
+        for accent in [Accent::System, Accent::NoteXX, Accent::Custom] {
+            let cfg = Settings {
+                accent,
+                custom_color: 0x0012ab,
+                theme: Theme::Dark,
+                ..Settings::default()
+            };
+            assert_eq!(Settings::parse(&cfg.serialize()), cfg);
+        }
     }
     #[test]
     fn safe_defaults_and_limits() {

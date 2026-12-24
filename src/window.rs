@@ -996,6 +996,9 @@ impl Window {
         let mut d = self.frame.screen.borrow_mut();
         let old = d.settings;
         let theme_changed = d.dark != dark;
+        let accent = Some(crate::accent::colors(dark));
+        let accent_changed = d.applied_accent != accent;
+        d.applied_accent = accent;
         d.settings = cfg;
         d.dark = dark;
         drop(d);
@@ -1021,11 +1024,11 @@ impl Window {
                 preview.zoom(cfg.zoom);
             }
         }
-        if theme_changed {
+        if theme_changed || accent_changed {
             self.frame.theme();
         }
         self.frame.reflow();
-        if theme_changed || old.font != cfg.font || old.zoom != cfg.zoom {
+        if theme_changed || accent_changed || old.font != cfg.font || old.zoom != cfg.zoom {
             self.render(false)?;
         }
         if !self.panel() {

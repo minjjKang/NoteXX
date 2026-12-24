@@ -1,5 +1,30 @@
 mod content;
 mod files;
+
+pub fn choose_color(
+    owner: windows_sys::Win32::Foundation::HWND,
+    initial: u32,
+) -> std::io::Result<Option<u32>> {
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let mut swatches = [0xffffff; 16];
+    let mut dialog = CHOOSECOLORW {
+        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: owner,
+        rgbResult: initial.swap_bytes() >> 8,
+        lpCustColors: swatches.as_mut_ptr(),
+        Flags: CC_RGBINIT | CC_FULLOPEN,
+        ..Default::default()
+    };
+    unsafe {
+        if ChooseColorW(&mut dialog) != 0 {
+            Ok(Some(dialog.rgbResult.swap_bytes() >> 8))
+        } else if CommDlgExtendedError() == 0 {
+            Ok(None)
+        } else {
+            Err(std::io::Error::other("색상 선택 창을 열 수 없습니다."))
+        }
+    }
+}
 use crate::{
     command::{Cmd, LibraryCmd as Lib, Menu, Mode, Search, View},
     document::{wide, Encoding, Eol},

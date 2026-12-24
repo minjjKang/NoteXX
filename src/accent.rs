@@ -1,0 +1,147 @@
+use std::cell::Cell;
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accent {
+    #[default]
+    System,
+    NoteXX,
+    Custom,
+}
+
+// All colors here are sRGB 0xRRGGBB. Convert to COLORREF only at the Win32 boundary.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Colors {
+    pub accent: u32,
+    pub soft: u32,
+}
+
+const DEFAULT: [Colors; 2] = [
+    Colors {
+        accent: 0x006f7b,
+        soft: 0xdaf1f3,
+    },
+    Colors {
+        accent: 0x74dce0,
+        soft: 0x183f46,
+    },
+];
+
+// All windows and popups share the UI thread. Avoid querying the OS on each paint.
+thread_local! {
+    static COLORS: Cell<[Colors; 2]> = const { Cell::new(DEFAULT) };
+}
+
+pub fn colors(dark: bool) -> Colors {
+    COLORS.get()[dark as usize]
+}
+
+pub fn refresh(mode: Accent, custom: u32) -> bool {
+    let pair = match mode {
+        Accent::NoteXX => None,
+        Accent::System => system_colors(),
+        Accent::Custom => Some([custom; 2]),
+    };
+    let next = pair.map_or(DEFAULT, |[light, dark]| {
+        [adapt(light, false), adapt(dark, true)]
+    });
+    COLORS.replace(next) != next
+}
+
+#[cfg(windows)]
+fn system_colors() -> Option<[u32; 2]> {
+    use windows::UI::ViewManagement::{UIColorType, UISettings};
+    let settings = UISettings::new().ok()?;
+    let read = |kind| {
+        let c = settings.GetColorValue(kind).ok()?;
+        Some(u32::from_be_bytes([0, c.R, c.G, c.B]))
+    };
+    Some([
+        read(UIColorType::AccentDark1)?,
+        read(UIColorType::AccentLight1)?,
+    ])
+}
+
+#[cfg(not(windows))]
+fn system_colors() -> Option<[u32; 2]> {
+    None
+}
+
+fn blend(from: u32, to: u32, percent: u32) -> u32 {
+    [0, 8, 16].into_iter().fold(0, |rgb, shift| {
+        let a = (from >> shift) & 255;
+        let b = (to >> shift) & 255;
+        rgb | (((a * (100 - percent) + b * percent + 50) / 100) << shift)
+    })
+}
+
+fn luminance(rgb: u32) -> f64 {
+    let linear = |shift: u32| {
+        let v = ((rgb >> shift) & 255) as f64 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+}
+
+fn contrast(a: u32, b: u32) -> f64 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn adapt(input: u32, dark: bool) -> Colors {
+    let (paper, ink, selected) = if dark {
+        (0x202124, 0xffffff, 0x43494f)
+    } else {
+        (0xffffff, 0, 0xdde4e9)
+    };
+    for amount in (0..=100).step_by(2) {
+        let accent = blend(input, ink, amount);
+        let soft = blend(paper, accent, 14);
+        if contrast(accent, selected) >= 4.5 && contrast(accent, soft) >= 4.5 {
+            return Colors { accent, soft };
+        }
+    }
+    DEFAULT[dark as usize]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accent_stays_legible_on_both_themes() {
+        for input in [0, 0xffffff, 0xffff00, 0x0000ff, 0xff00ff, 0x888888] {
+            for dark in [false, true] {
+                let Colors { accent, soft } = adapt(input, dark);
+                assert!(contrast(accent, soft) >= 4.5);
+                assert!(contrast(accent, if dark { 0x202124 } else { 0xffffff }) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn changing_modes_restores_the_original_palette() {
+        refresh(Accent::Custom, 0x820022);
+        assert_eq!(colors(false).accent, 0x820022);
+        assert!(!refresh(Accent::Custom, 0x820022));
+        assert!(refresh(Accent::NoteXX, 0x820022));
+        assert_eq!([colors(false), colors(true)], DEFAULT);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_returns_system_shades() {
+        unsafe {
+            use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize};
+            let result = OleInitialize(std::ptr::null());
+            let pair = system_colors();
+            if result >= 0 {
+                OleUninitialize();
+            }
+            assert!(pair.is_some());
+        }
+    }
+}

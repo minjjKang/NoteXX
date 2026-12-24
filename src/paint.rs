@@ -1,5 +1,6 @@
 mod library;
 use crate::{
+    accent::Accent,
     command::{Cmd, Menu, Search, View},
     document::wide,
     layout::{Display, Layout, Rect, Scale, TabTarget},
@@ -34,6 +35,7 @@ pub struct Palette {
 }
 impl Palette {
     pub fn new(dark: bool) -> Self {
+        let colors = crate::accent::colors(dark);
         if dark {
             Self {
                 ink: rgb(0xeff2f4),
@@ -45,8 +47,8 @@ impl Palette {
                 hover: rgb(0x393d41),
                 pressed: rgb(0x43494f),
                 line: rgb(0x414449),
-                accent: rgb(0x74dce0),
-                soft: rgb(0x183f46),
+                accent: rgb(colors.accent),
+                soft: rgb(colors.soft),
                 switch: rgb(0x202225),
                 selected: rgb(0x3e474c),
                 muted: rgb(0x8d969f),
@@ -62,8 +64,8 @@ impl Palette {
                 hover: rgb(0xeceff2),
                 pressed: rgb(0xdde4e9),
                 line: rgb(0xe0e4e7),
-                accent: rgb(0x006f7b),
-                soft: rgb(0xdaf1f3),
+                accent: rgb(colors.accent),
+                soft: rgb(colors.soft),
                 switch: rgb(0xeceff1),
                 selected: rgb(0xffffff),
                 muted: rgb(0x717980),
@@ -508,6 +510,7 @@ impl Canvas<'_> {
         );
         let groups = [
             ("\u{e790}", "앱 테마", "모든 창에 적용됩니다."),
+            ("\u{e771}", "포인트 색상", "배경에 맞춰 밝기를 조절합니다."),
             ("\u{e8d2}", "글꼴", "편집기의 글꼴과 크기를 변경합니다."),
             (
                 "\u{e8e4}",
@@ -550,6 +553,7 @@ impl Canvas<'_> {
                 == Some(
                     [
                         Cmd::Back,
+                        Cmd::Back,
                         Cmd::FontPage,
                         Cmd::Wrap,
                         Cmd::Background,
@@ -558,7 +562,7 @@ impl Canvas<'_> {
                         Cmd::Automatic,
                     ][i],
                 )
-                && i != 0;
+                && i >= 2;
             self.round(r.inset(1, 1), 8, if hot { c.hover } else { c.base });
             self.center(
                 Rect::new(r.x + p(6), r.y, p(48), r.h),
@@ -567,9 +571,9 @@ impl Canvas<'_> {
                 c.ink,
             );
             let offset = match i {
-                0 => 273,
-                1 => 245,
-                6 => 200,
+                0 | 1 => 273,
+                2 => 245,
+                7 => 200,
                 _ => 86,
             };
             let area = Rect::new(r.x + p(56), r.y, r.w - p(56 + offset), r.h);
@@ -590,14 +594,19 @@ impl Canvas<'_> {
                     DT_LEFT,
                 );
             }
-            if i == 0 {
-                let a = l.button(Cmd::Theme(Theme::System)).unwrap();
+            if i < 2 {
+                let first = if i == 0 {
+                    Cmd::Theme(Theme::System)
+                } else {
+                    Cmd::Accent(Accent::System)
+                };
+                let a = l.button(first).unwrap();
                 self.round(
                     Rect::new(a.x - p(3), a.y - p(3), 3 * a.w + p(6), a.h + p(6)),
                     7,
                     c.switch,
                 );
-            } else if i == 1 {
+            } else if i == 2 {
                 let font = d.settings.font;
                 let label = format!("{}  ·  {} pt", font.name(), font.size);
                 self.text(
@@ -615,6 +624,7 @@ impl Canvas<'_> {
                 );
             } else {
                 let on = [
+                    false,
                     false,
                     false,
                     d.settings.wrap,
@@ -949,6 +959,18 @@ impl Canvas<'_> {
                 if !hot {
                     self.rect(Rect::new(r.x, r.y + p(7), 1, r.h - p(14)), c.line);
                 }
+            }
+            Cmd::Accent(mode) => {
+                if d.settings.accent == mode {
+                    self.round(r, 5, c.selected);
+                    ink = c.accent;
+                }
+                let label = match mode {
+                    Accent::System => "시스템",
+                    Accent::NoteXX => "NoteXX",
+                    Accent::Custom => "직접 선택",
+                };
+                self.center(r, label, f.medium, ink);
             }
             Cmd::Theme(theme) => {
                 if d.settings.theme == theme {
