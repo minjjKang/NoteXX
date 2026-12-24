@@ -391,7 +391,7 @@ unsafe fn draw_button(s: &State, draw: &NMCUSTOMDRAW) {
         (
             if flag(CDIS_SELECTED) {
                 c.pressed
-            } else if flag(CDIS_HOT) {
+            } else if flag(CDIS_HOT | CDIS_FOCUS) {
                 c.hover
             } else {
                 c.paper
@@ -403,11 +403,6 @@ unsafe fn draw_button(s: &State, draw: &NMCUSTOMDRAW) {
     FillRect(dc, &r.raw(), GetStockObject(DC_BRUSH));
     rounded(dc, r, p(5), if primary { bg } else { c.line });
     rounded(dc, r.inset(1, 1), p(5), bg);
-    if flag(CDIS_FOCUS) {
-        let inner = r.inset(p(3), p(3));
-        rounded(dc, inner, p(3), fg);
-        rounded(dc, inner.inset(1, 1), p(3), bg);
-    }
     SetTextColor(dc, fg);
     SelectObject(dc, s.fonts.text);
     DrawTextW(

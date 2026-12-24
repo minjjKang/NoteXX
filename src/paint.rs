@@ -466,11 +466,6 @@ impl Canvas<'_> {
                 self.round(marker, 2, c.accent);
             }
         }
-        if let Some(r) = ui.focus.and_then(|cmd| l.button(cmd)) {
-            unsafe {
-                DrawFocusRect(self.dc, &r.inset(p(2), p(2)).raw());
-            }
-        }
         if border > 0 {
             let (w, h) = (l.area.w, l.area.h);
             let edge = if d.dark { rgb(0x616369) } else { rgb(0xb0b4bb) };
@@ -738,7 +733,7 @@ impl Canvas<'_> {
         let ui = self.ui;
         let (d, f, c, p) = (ui.display, ui.fonts, self.colors, |i| self.px(i));
         let pressed = ui.pressed == Some(cmd);
-        let hot = ui.hover == Some(cmd);
+        let hot = ui.hover == Some(cmd) || ui.focus == Some(cmd);
         let bg = if pressed { c.pressed } else { c.hover };
         let mut ink = c.ink;
         if matches!(cmd, Cmd::CloseWindow | Cmd::Minimize | Cmd::Maximize) {
