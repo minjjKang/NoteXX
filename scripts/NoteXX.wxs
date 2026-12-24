@@ -4,6 +4,7 @@
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" Platform="x64"/>
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of NoteXX is installed." Schedule="afterInstallInitialize"/>
     <MediaTemplate EmbedCab="yes"/>
+    <Icon Id="Light.ico" SourceFile="assets\notexx.ico"/>
     <Icon Id="Pro.ico" SourceFile="assets\notexx-pro.ico"/>
     <Property Id="ARPNOMODIFY" Value="1"/>
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/minjjKang/NoteXX"/>
@@ -16,7 +17,7 @@
               <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\notexx.exe" Type="string" Value="[#Editor]"/>
               <File Id="Editor" Source="$(var.Exe)" Name="NoteXX.exe"/>
               <File Id="Notices" Source="THIRD-PARTY-NOTICES.txt"/>
-              <Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="NoteXX Light" Target="[#Editor]" Arguments="--light" WorkingDirectory="INSTALLDIR">
+              <Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="NoteXX Light" Target="[#Editor]" Arguments="--light" WorkingDirectory="INSTALLDIR" Icon="Light.ico">
                 <ShortcutProperty Key="System.AppUserModel.ID" Value="minjjKang.NoteXX.Light"/>
               </Shortcut>
               <Shortcut Id="LaunchPro" Directory="ProgramMenuFolder" Name="NoteXX Pro" Target="[#Editor]" Arguments="--pro" WorkingDirectory="INSTALLDIR" Icon="Pro.ico">

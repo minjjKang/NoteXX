@@ -96,6 +96,42 @@ mod tests {
     use windows_sys::Win32::UI::WindowsAndMessaging::WM_GETICON;
 
     #[test]
+    fn embedded_icons_match_every_start_menu_resolution() {
+        use windows_sys::Win32::{
+            System::LibraryLoader::{
+                FindResourceW, GetModuleHandleW, LoadResource, LockResource, SizeofResource,
+            },
+            UI::WindowsAndMessaging::{RT_GROUP_ICON, RT_ICON},
+        };
+        let resource = |kind, id| unsafe {
+            let module = GetModuleHandleW(std::ptr::null());
+            let info = FindResourceW(module, std::ptr::without_provenance(id), kind);
+            assert!(!info.is_null());
+            let data = LockResource(LoadResource(module, info));
+            assert!(!data.is_null());
+            std::slice::from_raw_parts(data.cast::<u8>(), SizeofResource(module, info) as usize)
+        };
+        for (mode, ico) in [
+            (Mode::Light, &include_bytes!("../../assets/notexx.ico")[..]),
+            (
+                Mode::Pro,
+                &include_bytes!("../../assets/notexx-pro.ico")[..],
+            ),
+        ] {
+            let group = resource(RT_GROUP_ICON, icon_resource(mode));
+            assert_eq!(&group[..6], &ico[..6]);
+            assert_eq!(group.len(), 6 + 10 * 14);
+            for (entry, source) in group[6..].chunks_exact(14).zip(ico[6..].chunks_exact(16)) {
+                assert_eq!(&entry[..12], &source[..12]);
+                let id = u16::from_le_bytes([entry[12], entry[13]]);
+                let offset = u32::from_le_bytes(source[12..16].try_into().unwrap()) as usize;
+                let len = u32::from_le_bytes(source[8..12].try_into().unwrap()) as usize;
+                assert_eq!(resource(RT_ICON, id as usize), &ico[offset..offset + len]);
+            }
+        }
+    }
+
+    #[test]
     fn light_and_pro_windows_have_separate_taskbar_groups_and_relaunch_targets() {
         let _guard = crate::edit::test_ui();
         let light = test_window();
