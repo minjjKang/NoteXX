@@ -101,9 +101,7 @@ impl Popup {
         self.sep();
     }
 
-    fn edit_actions(&mut self, ed: Edit, read_only: bool, images: bool) {
-        let r = ed.selection();
-        let selected = r.end > r.start;
+    fn edit_actions(&mut self, ed: Edit, read_only: bool, images: bool, selected: bool) {
         self.option(
             "실행 취소(&U)\tCtrl+Z",
             Cmd::Undo,
@@ -155,8 +153,7 @@ pub fn context(
         m.option("복사(&C)\tCtrl+C", Cmd::Copy, false, r.start != r.end);
         m.item("모두 선택(&A)\tCtrl+A", Cmd::SelectAll);
     } else {
-        let r = ed.selection();
-        m.clipboard_actions(r.start != r.end, mode == Mode::Pro);
+        m.clipboard_actions(crate::frame::has_selection(hwnd, ed), mode == Mode::Pro);
         m.option(
             "실행 취소(&U)\tCtrl+Z",
             Cmd::Undo,
@@ -309,7 +306,12 @@ pub fn menu(
                 m.sep();
             }
             if d.has_document() {
-                m.edit_actions(ed, readonly, d.pro.is_some());
+                m.edit_actions(
+                    ed,
+                    readonly,
+                    d.pro.is_some(),
+                    crate::frame::has_selection(hwnd, ed),
+                );
                 m.sep();
                 m.item("찾기(&F)...\tCtrl+F", Cmd::Search(Search::Find));
                 m.item("바꾸기(&H)...\tCtrl+H", Cmd::Search(Search::Replace));

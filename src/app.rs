@@ -904,6 +904,19 @@ impl App {
             return false;
         }
         let key = msg.wParam as u16;
+        if pro && msg.hwnd == w.source().0 && f.columns.borrow().count() > 0 {
+            match key {
+                VK_ESCAPE => {
+                    f.columns.borrow_mut().escape(w.source());
+                    event::queue(hwnd, Event::Cursor);
+                    return true;
+                }
+                VK_C | VK_INSERT if ctrl && !alt && !shift => return send(Cmd::Copy),
+                VK_X if ctrl && !alt && !shift => return send(Cmd::Cut),
+                VK_DELETE if shift && !ctrl && !alt => return send(Cmd::Cut),
+                _ => (),
+            }
+        }
         if key == VK_ESCAPE && f.cancel_drag() {
             return true;
         }

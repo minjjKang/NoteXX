@@ -1,5 +1,7 @@
 //! The handful of Rich Edit 4.1 messages that are not projected by windows-sys.
 //! Layouts follow richedit.h (four-byte packing, including on x64).
+mod columns;
+pub use columns::Columns;
 mod ole;
 mod style;
 use crate::{
@@ -41,6 +43,7 @@ const EM_SETUNDOLIMIT: u32 = 1106;
 pub const EM_REDO: u32 = 1108;
 pub const EM_CANREDO: u32 = 1109;
 const EM_STOPGROUPTYPING: u32 = 1112;
+pub const EM_PASTESPECIAL: u32 = WM_USER + 64;
 const EM_SETTEXTMODE: u32 = 1113;
 const EM_GETTEXTEX: u32 = 1118;
 const EM_GETTEXTLENGTHEX: u32 = 1119;
@@ -546,7 +549,7 @@ impl Edit {
     }
     pub fn paste_text(self) {
         // EM_PASTESPECIAL, CF_UNICODETEXT. Never accept embedded objects or RTF in source.
-        self.send(WM_USER + 64, 13, 0);
+        self.send(EM_PASTESPECIAL, 13, 0);
     }
     pub fn char_at(self, pt: windows_sys::Win32::Foundation::POINT) -> i32 {
         self.send(WM_USER + 39, 0, (&pt as *const _) as isize) as i32

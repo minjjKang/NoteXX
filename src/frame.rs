@@ -117,6 +117,7 @@ pub struct Frame {
     pub scale: Cell<Scale>,
     fonts: RefCell<Fonts>,
     editor: Cell<HWND>,
+    pub columns: RefCell<edit::Columns>,
     editor_host: Cell<HWND>,
     pub composing: Cell<HWND>,
     pub preview: Cell<HWND>,
@@ -274,6 +275,7 @@ impl Frame {
                 composing: Cell::new(null_mut()),
                 preview: Cell::new(null_mut()),
                 wheel: Cell::new(0),
+                columns: RefCell::default(),
                 overlay,
                 query,
                 replacement,
@@ -430,6 +432,40 @@ impl Frame {
             KillTimer(self.hwnd, PREVIEW_TIMER);
         }
     }
+    unsafe fn column_input(&self, ed: Edit, msg: u32, wp: usize, lp: isize) -> Option<isize> {
+        if self.sidebar.is_none() || self.editor.get() != ed.0 {
+            return None;
+        }
+        // Rich Edit sends synchronous notifications while updating the primary
+        // selection. Only the outer message owns the rows.
+        let mut columns = self.columns.try_borrow_mut().ok()?;
+        let before = columns.count();
+        if before > 0 {
+            match msg {
+                WM_PAINT => {
+                    let dark = self.screen.try_borrow().is_ok_and(|d| d.dark);
+                    columns.paint(ed, wp, lp, dark);
+                    return Some(0);
+                }
+                WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION => {
+                    // Allow the default composition window to deliver committed
+                    // text via WM_IME_CHAR, possibly during this very call.
+                    drop(columns);
+                    return Some(DefWindowProcW(ed.0, msg, wp, lp));
+                }
+                _ => (),
+            }
+        }
+        let handled = columns.message(ed, msg, wp, lp);
+        if before != columns.count() {
+            queue(self.hwnd, Event::Cursor);
+        }
+        if !handled? {
+            self.notice("세로 선택 영역을 편집할 수 없습니다.");
+        }
+        Some(0)
+    }
+
     pub fn set_preview(&self, ed: Edit) {
         self.preview.set(ed.0);
         unsafe {
@@ -440,6 +476,7 @@ impl Frame {
         let previous = self.editor.replace(editor.0);
         let old_host = self.editor_host.replace(host);
         if previous != editor.0 {
+            self.columns.borrow_mut().clear(Edit(previous));
             unsafe {
                 SetWindowSubclass(editor.0, Some(editor_proc), 1, self.hwnd as usize);
             }
@@ -961,6 +998,16 @@ unsafe extern "system" fn overlay_proc(
     DefSubclassProc(hwnd, msg, wp, lp)
 }
 
+pub fn has_selection(owner: HWND, ed: Edit) -> bool {
+    let r = ed.selection();
+    r.start != r.end
+        || FRAMES.with(|frames| {
+            frames.borrow().get(&owner).is_some_and(|frame| {
+                frame.editor.get() == ed.0 && frame.columns.borrow().selected()
+            })
+        })
+}
+
 pub fn toolbar_at(owner: HWND, mut pt: POINT) -> Option<Cmd> {
     let frame = FRAMES.with(|m| m.borrow().get(&owner).cloned())?;
     unsafe {
@@ -1024,6 +1071,13 @@ unsafe extern "system" fn editor_proc(
     if id == 1 && msg == WM_PASTE {
         invoke(parent as HWND, Cmd::Paste);
         return 0;
+    }
+    if id == 1 && (msg < WM_USER || matches!(msg, edit::EM_PASTESPECIAL | edit::EM_REDO)) {
+        if let Some(frame) = FRAMES.with(|f| f.borrow().get(&(parent as HWND)).cloned()) {
+            if let Some(result) = frame.column_input(Edit(hwnd), msg, wp, lp) {
+                return result;
+            }
+        }
     }
     if msg == WM_NCDESTROY {
         RemoveWindowSubclass(hwnd, Some(editor_proc), id);
@@ -1274,7 +1328,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                 }
             } else if child != frame.preview.get() {
                 match command {
-                    EN_CHANGE => queue(hwnd, Event::Content(child)),
+                    EN_CHANGE => {
+                        if child == frame.editor.get() {
+                            if let Ok(mut columns) = frame.columns.try_borrow_mut() {
+                                columns.clear(Edit(child));
+                            }
+                        }
+                        queue(hwnd, Event::Content(child))
+                    }
                     EN_MAXTEXT => {
                         frame.notice("문서 크기 한도에 도달했습니다. 입력한 내용을 확인해 주세요.")
                     }
@@ -1290,6 +1351,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         WM_NOTIFY if lp != 0 => {
             let hdr = &*(lp as *const NMHDR);
             if hdr.code == edit::EN_SELCHANGE && hdr.hwndFrom == frame.editor.get() {
+                if let Ok(mut columns) = frame.columns.try_borrow_mut() {
+                    columns.clear(Edit(hdr.hwndFrom));
+                }
                 queue(hwnd, Event::Cursor);
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
