@@ -153,6 +153,7 @@ pub struct PaintState<'a> {
     pub fonts: &'a Fonts,
     pub hover: Option<Cmd>,
     pub pressed: Option<Cmd>,
+    pub live_resize: bool,
     pub dragging: bool,
     pub dragging_note: Option<usize>,
     pub tab_target: Option<TabTarget>,
@@ -178,9 +179,9 @@ pub fn paint(hwnd: HWND, ui: &PaintState<'_>, overlay: bool, border: i32) {
         let r = ps.rcPaint;
         let (width, height) = (r.right - r.left, r.bottom - r.top);
         if width > 0 && height > 0 && !dest.is_null() {
-            // While dragging a divider, WS_EX_COMPOSITED already buffers the
+            // During live resize, WS_EX_COMPOSITED already buffers the
             // frame and its children. Avoid a second window-sized bitmap.
-            let (mem, bitmap) = if ui.pressed.is_some_and(Cmd::divider) {
+            let (mem, bitmap) = if ui.live_resize {
                 (null_mut(), null_mut())
             } else {
                 (

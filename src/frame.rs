@@ -129,6 +129,7 @@ pub struct Frame {
     tools: RefCell<Vec<(Vec<u16>, TTTOOLINFOW)>>,
     hover: Cell<Option<Cmd>>,
     pressed: Cell<Option<Cmd>>,
+    live_resize: Cell<bool>,
     drag: Cell<Option<tabs::Drag>>,
     tab_target: Cell<Option<TabTarget>>,
     pub focus: Cell<Option<Cmd>>,
@@ -281,6 +282,7 @@ impl Frame {
                 tools: RefCell::default(),
                 hover: Cell::new(None),
                 pressed: Cell::new(None),
+                live_resize: Cell::new(false),
                 drag: Cell::new(None),
                 tab_target: Cell::new(None),
                 focus: Cell::new(None),
@@ -501,20 +503,18 @@ impl Frame {
                 } else {
                     r
                 };
-                if h != host {
-                    SetWindowPos(
-                        h,
-                        null_mut(),
-                        0,
-                        0,
-                        r.w,
-                        r.h,
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
-                }
                 let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                if resizing {
+                    // Keep the last complete frame on screen. Copying old
+                    // pixels or erasing children during positioning exposes
+                    // partially resized controls before the next WM_PAINT.
+                    flags |= SWP_NOCOPYBITS | SWP_DEFERERASE;
+                }
                 if rich || resizing {
                     flags |= SWP_NOZORDER;
+                }
+                if h != host {
+                    SetWindowPos(h, null_mut(), 0, 0, r.w, r.h, flags);
                 }
                 moves.push((host, r, flags));
             };
@@ -618,18 +618,19 @@ impl Frame {
                     DeleteObject(region);
                 }
             }
-            let dragging = resizing && self.pressed.get().is_some_and(Cmd::divider);
-            if !dragging && (!resizing || previous.buttons != layout.buttons) {
+            let live = resizing && self.live_resize.get();
+            if !live && (!resizing || previous.buttons != layout.buttons) {
                 self.refresh_tools(&layout);
             }
-            if dragging && previous.area == layout.area {
+            if live && self.pressed.get().is_some_and(Cmd::divider) && previous.area == layout.area
+            {
                 self.invalidate_dividers(&previous, &layout);
             } else {
                 self.invalidate();
             }
             drop(previous);
             self.layout.replace(layout);
-            if dragging {
+            if live {
                 // Present before processing more mouse input. Windows can
                 // coalesce moves while we paint instead of starving WM_PAINT.
                 RedrawWindow(
@@ -671,7 +672,10 @@ impl Frame {
         }
     }
 
-    unsafe fn divider_drag(&self, active: bool) {
+    unsafe fn set_live_resize(&self, active: bool) {
+        if self.live_resize.replace(active) == active {
+            return;
+        }
         // Composite the native children into one frame while tracking the
         // pointer. Restore normal independent painting for typing and scrolling.
         let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
@@ -889,6 +893,7 @@ impl Frame {
             fonts: &fonts,
             hover: self.hover.get(),
             pressed: self.pressed.get(),
+            live_resize: self.live_resize.get(),
             dragging: self.dragging_tab(),
             dragging_note: self.dragging_note(),
             tab_target: self.tab_target.get(),
@@ -1189,9 +1194,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         WM_CLOSE => invoke(hwnd, Cmd::CloseWindow),
         WM_DROPFILES => queue(hwnd, Event::Files(shell::dropped_files(wp as _))),
         WM_MOVE => frame.invalidate(),
+        WM_SIZING | WM_EXITSIZEMOVE => {
+            // WM_ENTERSIZEMOVE also fires for a move with no size change.
+            frame.set_live_resize(msg == WM_SIZING);
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
         WM_SIZE if wp != SIZE_MINIMIZED as usize => {
             frame.arrange(Arrange::Resize);
-            SetTimer(hwnd, RESIZE_TIMER, 160, None);
+            if !frame.live_resize.get() {
+                SetTimer(hwnd, RESIZE_TIMER, 160, None);
+            }
         }
         WM_DPICHANGED => {
             let s = Scale((wp & 0xffff) as i32);
@@ -1437,7 +1449,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                     frame.pressed.set(None);
                     return 0;
                 }
-                frame.divider_drag(true);
+                frame.set_live_resize(true);
             }
             if let Some(Cmd::Tab(index)) = hit {
                 frame.start_tab_drag(index, pt);
@@ -1460,7 +1472,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             let hit = frame.layout.borrow().hit(pt.x, pt.y);
             let old = frame.pressed.take();
             if old.is_some_and(Cmd::divider) {
-                frame.divider_drag(false);
+                frame.set_live_resize(false);
                 frame.update_hover(hit);
             }
             if GetCapture() == hwnd {
@@ -1477,7 +1489,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             frame.end_drag(false);
             if let Some(cmd) = frame.pressed.take() {
                 if cmd.divider() {
-                    frame.divider_drag(false);
+                    frame.set_live_resize(false);
                 }
                 frame.invalidate();
             }
@@ -1516,6 +1528,47 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_edge_resize_composites_children_until_exit_but_moves_do_not() {
+        let _guard = edit::test_ui();
+        let (_data, mut window) = crate::window::tests::test_pro();
+        window.set_view(View::Split).unwrap();
+        let frame = &window.frame;
+        let hwnd = frame.hwnd;
+        unsafe {
+            let style = || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let initial = style();
+            SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0);
+            assert_eq!(style(), initial);
+            let mut bounds = RECT::default();
+            GetWindowRect(hwnd, &mut bounds);
+            for dx in [24, -12] {
+                bounds.right += dx;
+                SendMessageW(
+                    hwnd,
+                    WM_SIZING,
+                    WMSZ_RIGHT as usize,
+                    (&mut bounds as *mut RECT) as isize,
+                );
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    bounds.right - bounds.left,
+                    bounds.bottom - bounds.top,
+                    SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
+                );
+                assert!(frame.live_resize.get());
+                assert_eq!(style(), initial | WS_EX_COMPOSITED);
+                assert_eq!(frame.layout.borrow().area.w, bounds.right - bounds.left);
+            }
+            SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
+            assert!(!frame.live_resize.get());
+            assert_eq!(style(), initial);
+        }
+    }
 
     #[test]
     fn divider_drags_resize_native_controls_and_restore_painting_on_capture_loss() {
