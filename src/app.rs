@@ -344,6 +344,16 @@ impl App {
         Ok(())
     }
 
+    fn resident_command(&mut self, cmd: Cmd) -> io::Result<()> {
+        match cmd {
+            Cmd::OpenPro => self.launch(Launch {
+                mode: Mode::Pro,
+                ..Default::default()
+            }),
+            _ => self.command(self.recent(), cmd),
+        }
+    }
+
     fn process(&mut self, hwnd: HWND, event: Event) -> io::Result<()> {
         if hwnd == self.resident.hwnd {
             match event {
@@ -388,20 +398,10 @@ impl App {
                         dialog::message(self.last,"저장하지 않은 문서가 있습니다. 종료하기 전에 변경 사항을 저장해 주세요.",MB_ICONINFORMATION);
                     }
                 }
-                Event::Command(cmd) => self.command(self.recent(), cmd)?,
+                Event::Command(cmd) => self.resident_command(cmd)?,
                 Event::TrayMenu => {
                     if let Some(cmd) = dialog::tray(hwnd, self.prefs.theme.dark()) {
-                        match cmd {
-                            Cmd::OpenPro => self.launch(Launch {
-                                mode: Mode::Pro,
-                                ..Default::default()
-                            })?,
-                            Cmd::New => self.launch(Launch {
-                                tab: true,
-                                ..Default::default()
-                            })?,
-                            _ => self.command(self.recent(), cmd)?,
-                        }
+                        self.resident_command(cmd)?;
                     }
                 }
                 _ => (),

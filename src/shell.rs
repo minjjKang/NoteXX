@@ -22,7 +22,11 @@ use windows_sys::{
         System::{
             DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW, Threading::CreateMutexW,
         },
-        UI::{Shell::*, WindowsAndMessaging::*},
+        UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT},
+            Shell::*,
+            WindowsAndMessaging::*,
+        },
     },
 };
 
@@ -282,6 +286,14 @@ impl Drop for Resident {
     }
 }
 
+fn tray_left_click(shift: bool) -> Cmd {
+    if shift {
+        Cmd::OpenPro
+    } else {
+        Cmd::Reopen
+    }
+}
+
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
         WM_COPYDATA if lp != 0 => {
@@ -304,7 +316,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         }
         TRAY => {
             match lp as u32 {
-                WM_LBUTTONUP => invoke(hwnd, Cmd::Reopen),
+                WM_LBUTTONUP => {
+                    invoke(hwnd, tray_left_click(GetAsyncKeyState(VK_SHIFT as i32) < 0))
+                }
                 WM_MBUTTONUP => invoke(hwnd, Cmd::NewWindow),
                 WM_RBUTTONUP | WM_CONTEXTMENU => queue(hwnd, Event::TrayMenu),
                 _ => (),
@@ -366,6 +380,12 @@ pub unsafe fn dropped_files(drop: HDROP) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_left_click_opens_pro_only_with_shift() {
+        assert_eq!(tray_left_click(false), Cmd::Reopen);
+        assert_eq!(tray_left_click(true), Cmd::OpenPro);
+    }
 
     #[test]
     fn relaunch_opens_window_except_for_tray_files_and_explicit_tab() {

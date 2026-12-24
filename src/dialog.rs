@@ -238,7 +238,6 @@ pub fn tab(hwnd: HWND, pt: POINT, dark: bool, can_detach: bool) -> Option<Cmd> {
 pub fn tray(hwnd: HWND, dark: bool) -> Option<Cmd> {
     let mut m = Popup::new();
     m.item("NoteXX 열기", Cmd::Reopen);
-    m.item("새 Light 탭", Cmd::New);
     m.item("새 Light 창", Cmd::NewWindow);
     m.item("Pro 열기", Cmd::OpenPro);
     m.sep();
