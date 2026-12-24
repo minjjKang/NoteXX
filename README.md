@@ -4,7 +4,7 @@ Windows 11 x64용 한국어 메모장입니다. Rust로 작성했고, Windows의
 
 ## 바로 사용하기
 
-1. [최신 릴리스](https://github.com/minjjKang/NoteXX/releases/latest)에서 정식 서명된 x64 MSIX를 받아 설치하고 시작 메뉴에서 NoteXX를 엽니다. 이전 버전이 실행 중이면 Ctrl+Q로 먼저 종료하세요.
+1. [최신 릴리스](https://github.com/minjjKang/NoteXX/releases/latest)에서 x64 MSI를 받아 설치하고 시작 메뉴에서 NoteXX를 엽니다. 이전 버전이 실행 중이면 Ctrl+Q로 먼저 종료하세요.
 2. 새 탭에 글을 쓰거나 창으로 파일을 끌어 놓습니다. `Ctrl+O`로 여러 파일을 한 번에 열 수 있습니다.
 3. `Ctrl+Shift+P`로 원문과 Markdown 미리보기를 나란히 놓습니다. 가운데 선을 끌어 너비를 조절합니다. `Ctrl+Shift+E`로 편집 화면으로 돌아가고 `Ctrl+P`로 미리보기를 켜거나 끕니다.
 4. `Ctrl+S`로 저장합니다. 새 문서에서 서식 도구나 미리보기를 사용하면 기본 확장자로 `.md`를 제안합니다. 다른 이름으로 저장하려면 `Ctrl+Shift+S`를 누릅니다.
@@ -22,7 +22,7 @@ Windows 11 x64용 한국어 메모장입니다. Rust로 작성했고, Windows의
 
 설정의 **자동 업데이트**는 기본으로 켜져 있습니다. 시작 30초 후와 이후 24시간마다 Windows PowerShell로 GitHub의 최신 정식 릴리스를 확인합니다. **업데이트 확인** 버튼은 이 설정을 꺼도 작동합니다. 문서와 설정은 전송하지 않습니다.
 
-새 버전은 MSIX를 다운로드해 GitHub가 제공한 SHA-256과 대조합니다. 설치판이 빈 탭 하나로 알림 영역에 대기할 때는 자동으로 설치하고 다시 대기합니다. 다른 경우에는 설치 여부와 문서 저장을 묻습니다. 설치 전 패키지 이름, 게시자, 버전, 아키텍처와 Windows 서명을 확인합니다.
+새 버전은 MSI를 다운로드해 GitHub가 제공한 SHA-256과 대조합니다. 설치판이 빈 탭 하나로 알림 영역에 대기할 때는 자동으로 설치하고 다시 대기합니다. 다른 경우에는 설치 여부와 문서 저장을 묻습니다. 설치 위치는 `%LOCALAPPDATA%\Programs\NoteXX`입니다.
 
 ### 창과 백그라운드 실행
 
@@ -32,23 +32,14 @@ Windows 11 x64용 한국어 메모장입니다. Rust로 작성했고, Windows의
 - `Ctrl+W`는 현재 탭을 닫습니다. **파일 → 완전히 종료** 또는 `Ctrl+Q`로 모든 창과 백그라운드 프로세스를 종료할 수 있습니다. 변경한 내용이 있으면 저장 여부를 묻습니다.
 - 설정에서 시스템 테마를 따르거나 밝게·어둡게를 고를 수 있고, 백그라운드 실행과 자동 줄 바꿈을 끌 수 있습니다. 글꼴, 테마, 배율, 창 크기 등은 `%LOCALAPPDATA%\NoteXX\settings.ini`에 저장됩니다.
 
-## MSIX 설치와 이전
+## MSI 설치와 Win+R 연결
 
-1. 기존 MSI나 포터블 버전에서 **Win + R에서 notepad 연결**을 켰다면 먼저 끕니다. 작성 중인 문서를 저장하고 **Ctrl+Q**로 완전히 종료합니다.
-2. 기존 MSI 설치판은 Windows 설정의 **설치된 앱**에서 제거합니다. MSI와 MSIX는 서로 다른 설치 방식이므로 최초 한 번 직접 전환합니다. 설정과 붙여넣은 이미지는 `%LOCALAPPDATA%\NoteXX`에 있습니다. 다른 PC로 옮길 때는 이 폴더도 백업하세요.
-3. 정식 서명된 `.msix` 파일을 열어 설치합니다. 파일명이 `-test.msix`로 끝나면 아래 테스트 인증서 절차를 먼저 따릅니다.
-4. NoteXX **설정 → Windows 앱 실행 별칭** 또는 Windows **설정 → 앱 → 고급 앱 설정 → 앱 실행 별칭**에서 `notexx.exe`를 확인합니다. Win+R에서 `notexx`를 실행하세요. `notepad`도 사용하려면 해당 별칭에서 NoteXX를 선택하고, 충돌하면 기존 메모장의 같은 별칭을 끕니다. 시스템 경로나 정책에 따라 Windows 메모장이 먼저 실행될 수 있습니다.
-
-### 로컬 테스트 서명
-
-직접 만든 테스트 빌드에만 사용하세요. 함께 받은 공개 인증서의 SHA-256을 빌드한 사람이 제공한 값과 대조해야 합니다. 인증서 신뢰는 PC 전체에 적용됩니다. 신뢰할 수 있는 파일에 한해 관리자 PowerShell에서 아래 명령을 실행합니다.
-
-```powershell
-Get-FileHash .\NoteXX-1.3.0-x64-test.cer -Algorithm SHA256
-Import-Certificate -FilePath .\NoteXX-1.3.0-x64-test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
-```
-
-테스트를 마치면 테스트 앱을 제거하고 `certlm.msc`에서 **신뢰할 수 있는 사람 → 인증서**를 열어 해당 지문과 일치하는 인증서만 제거합니다. 정식 인증서의 발급 대상이 바뀌면 패키지 ID도 달라지므로 테스트 앱을 제거한 후 정식판을 설치합니다. [Microsoft 서명 가이드](https://learn.microsoft.com/en-us/windows/msix/package/sign-msix-package-guide)
+- Windows 11 x64에서 `NoteXX-1.3.0-x64.msi`를 실행하세요. 테스트 인증서 등록은 필요 없습니다. 이 버전은 코드 서명이 없어 Windows에서 알 수 없는 게시자로 표시될 수 있습니다.
+- 기존 MSI 사용자는 작업을 저장하고 **Ctrl+Q**로 종료한 뒤 새 MSI를 실행하거나 앱 설정에서 업데이트를 확인하세요.
+- MSIX 테스트판을 설치했다면 문서와 `%LOCALAPPDATA%\NoteXX` 폴더를 백업하고 앱을 완전히 종료한 다음, Windows **설치된 앱**에서 테스트판을 제거하고 MSI를 설치하세요. MSIX와 MSI 간에는 자동 전환이 지원되지 않습니다.
+- MSI 설치 후 **Win+R**에서 `notexx`를 입력하면 실행됩니다. `notepad` 대체는 기본적으로 꺼져 있습니다. 기기별로 **NoteXX 설정 → Win + R에서 notepad 연결**을 켜세요.
+- 현재 사용자의 Windows 셸 App Paths에 연결합니다. Windows 설정의 앱 실행 별칭 목록에는 등록되지 않습니다. 시스템 정책이나 실행 경로에 따라 Windows 메모장이 먼저 열릴 수 있습니다.
+- 기존 연결은 백업하며 옵션을 끄면 복원합니다. 앱을 이동하거나 제거하기 전에 이 옵션을 먼저 끄세요.
 
 ## 편집과 파일 호환성
 
@@ -88,14 +79,12 @@ Rust 개발 환경이 없는 경우 다음 명령으로 이 폴더 안에만 빌
 .\build.ps1 -Check -Package
 ```
 
-`-Check`는 서식 검사, Clippy, 단위 테스트를 실행합니다. `-Package`는 실행 파일에 더해 서명 전 MSIX, 포터블 ZIP과 소스 ZIP을 만듭니다. 결과는 `dist`에 있습니다. 기본 Cargo 빌드는 `cargo build --release --locked`입니다.
+`-Check`는 서식 검사, Clippy, 단위 테스트를 실행합니다. `-Package`는 실행 파일에 더해 MSI, 포터블 ZIP과 소스 ZIP을 만듭니다. 결과는 `dist`에 있습니다. 기본 Cargo 빌드는 `cargo build --release --locked`입니다.
 
 ```powershell
 cargo test --locked -- --include-ignored
 ```
 
-Windows SDK 빌드 도구는 첫 패키징 때 NuGet에서 내려받아 SHA-256을 검증합니다. 로컬 테스트 빌드는 PowerShell 7에서 `.\build.ps1 -LocalRust -Check -TestSign`으로 만듭니다. 테스트 개인 키는 사용자별 DPAPI로 보호해 `.tools\signing`에 보관합니다. 이 폴더는 배포하지 마세요.
-
-정식 빌드는 코드 서명 인증서를 현재 사용자 개인 저장소에 준비한 뒤 `.\build.ps1 -LocalRust -Check -Thumbprint <인증서_지문>`으로 만듭니다. 패키지 이름과 인증서의 Subject를 계속 유지하세요. GitHub 정식 릴리스에는 Cargo.toml 버전과 같은 태그(예: `v1.3.0`)와 `NoteXX-1.3.0-x64.msix` 형식의 파일을 사용합니다. 테스트 인증서와 테스트 패키지는 정식 채널에 배포하지 마세요. [GitHub Releases API](https://docs.github.com/en/rest/releases/releases)의 digest가 없는 파일은 설치하지 않습니다.
+패키징에는 WiX Toolset 3.14.1이 필요합니다. `-Package`를 사용하기 전에 [WiX 바이너리](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm)를 `.tools\wix`에 풉니다. GitHub 정식 릴리스의 태그는 `v1.3.0`, 설치 파일은 `NoteXX-1.3.0-x64.msi` 형식으로 Cargo.toml 버전과 일치해야 합니다. GitHub Releases API에서 제공하는 SHA-256이 없거나 일치하지 않으면 업데이트를 중단합니다.
 
 위 선택 테스트에는 고유한 임시 App Paths 이름으로 Windows 셸의 실행 경로를 검사한 뒤 그 이름을 제거하는 과정이 포함됩니다. 실제 `notepad.exe` 연결은 건드리지 않습니다. 라이브러리 고지는 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)에 있습니다.

@@ -806,9 +806,8 @@ impl Window {
             self.focus_and_restore();
         } else {
             self.remember_positions();
-            let packaged = alias::package_family().is_some();
-            let alias = !packaged && alias::active().unwrap_or(false);
-            let legacy = !packaged && !alias && alias::legacy_active().unwrap_or(false);
+            let alias = alias::active().unwrap_or(false);
+            let legacy = !alias && alias::legacy_active().unwrap_or(false);
             let mut d = self.frame.screen.borrow_mut();
             if !d.settings_open {
                 d.tabs.push(Self::settings_face());
@@ -816,7 +815,6 @@ impl Window {
             }
             d.active = self.count();
             d.panel = true;
-            d.packaged = packaged;
             d.alias = alias;
             d.legacy_alias = legacy;
             d.search = Search::Closed;

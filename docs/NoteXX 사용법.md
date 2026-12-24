@@ -75,20 +75,11 @@ fn main() {
 
 설정의 **자동 업데이트**를 켜면 시작 후 30초와 이후 하루 간격으로 GitHub에서 새 버전을 확인합니다. 직접 확인하려면 **업데이트 확인**을 누르세요. 설치 전에는 문서를 저장하세요. 설치된 앱이 빈 문서 하나로 백그라운드에 있을 때는 자동으로 설치하고 다시 대기합니다.
 
-## MSIX 설치와 이전
+## MSI 설치와 Win+R 연결
 
-1. 기존 MSI나 포터블 버전에서 **Win + R에서 notepad 연결**을 켰다면 먼저 끕니다. 작성 중인 문서를 저장하고 **Ctrl+Q**로 완전히 종료합니다.
-2. 기존 MSI 설치판은 Windows 설정의 **설치된 앱**에서 제거합니다. MSI와 MSIX는 서로 다른 설치 방식이므로 최초 한 번 직접 전환합니다. 설정과 붙여넣은 이미지는 `%LOCALAPPDATA%\NoteXX`에 있습니다. 다른 PC로 옮길 때는 이 폴더도 백업하세요.
-3. 정식 서명된 `.msix` 파일을 열어 설치합니다. 파일명이 `-test.msix`로 끝나면 아래 테스트 인증서 절차를 먼저 따릅니다.
-4. NoteXX **설정 → Windows 앱 실행 별칭** 또는 Windows **설정 → 앱 → 고급 앱 설정 → 앱 실행 별칭**에서 `notexx.exe`를 확인합니다. Win+R에서 `notexx`를 실행하세요. `notepad`도 사용하려면 해당 별칭에서 NoteXX를 선택하고, 충돌하면 기존 메모장의 같은 별칭을 끕니다. 시스템 경로나 정책에 따라 Windows 메모장이 먼저 실행될 수 있습니다.
-
-### 로컬 테스트 서명
-
-직접 만든 테스트 빌드에만 사용하세요. 함께 받은 공개 인증서의 SHA-256을 빌드한 사람이 제공한 값과 대조해야 합니다. 인증서 신뢰는 PC 전체에 적용됩니다. 신뢰할 수 있는 파일에 한해 관리자 PowerShell에서 아래 명령을 실행합니다.
-
-```powershell
-Get-FileHash .\NoteXX-1.3.0-x64-test.cer -Algorithm SHA256
-Import-Certificate -FilePath .\NoteXX-1.3.0-x64-test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
-```
-
-테스트를 마치면 테스트 앱을 제거하고 `certlm.msc`에서 **신뢰할 수 있는 사람 → 인증서**를 열어 해당 지문과 일치하는 인증서만 제거합니다. 정식 인증서의 발급 대상이 바뀌면 패키지 ID도 달라지므로 테스트 앱을 제거한 후 정식판을 설치합니다. [Microsoft 서명 가이드](https://learn.microsoft.com/en-us/windows/msix/package/sign-msix-package-guide)
+- Windows 11 x64에서 `NoteXX-1.3.0-x64.msi`를 실행하세요. 테스트 인증서 등록은 필요 없습니다. 이 버전은 코드 서명이 없어 Windows에서 알 수 없는 게시자로 표시될 수 있습니다.
+- 기존 MSI 사용자는 작업을 저장하고 **Ctrl+Q**로 종료한 뒤 새 MSI를 실행하거나 앱 설정에서 업데이트를 확인하세요.
+- MSIX 테스트판을 설치했다면 문서와 `%LOCALAPPDATA%\NoteXX` 폴더를 백업하고 앱을 완전히 종료한 다음, Windows **설치된 앱**에서 테스트판을 제거하고 MSI를 설치하세요. MSIX와 MSI 간에는 자동 전환이 지원되지 않습니다.
+- MSI 설치 후 **Win+R**에서 `notexx`를 입력하면 실행됩니다. `notepad` 대체는 기본적으로 꺼져 있습니다. 기기별로 **NoteXX 설정 → Win + R에서 notepad 연결**을 켜세요.
+- 현재 사용자의 Windows 셸 App Paths에 연결합니다. Windows 설정의 앱 실행 별칭 목록에는 등록되지 않습니다. 시스템 정책이나 실행 경로에 따라 Windows 메모장이 먼저 열릴 수 있습니다.
+- 기존 연결은 백업하며 옵션을 끄면 복원합니다. 앱을 이동하거나 제거하기 전에 이 옵션을 먼저 끄세요.

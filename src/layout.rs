@@ -84,7 +84,6 @@ pub struct Display {
     pub settings: Settings,
     pub alias: bool,
     pub legacy_alias: bool,
-    pub packaged: bool,
     pub checking: bool,
     pub position: String,
     pub count: String,

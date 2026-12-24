@@ -4,7 +4,7 @@ function Get-UpdateAsset($release,[version]$current) {
     if ($release.draft -or $release.prerelease -or $release.tag_name -cnotmatch '^v([0-9]+\.[0-9]+\.[0-9]+)$') {throw 'Invalid release'}
     $version=[version]$Matches[1]
     if ($version -le $current) {return}
-    $name="NoteXX-$version-x64.msix"
+    $name="NoteXX-$version-x64.msi"
     $asset=@($release.assets | Where-Object { $_.name -ceq $name })
     if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:[0-9a-f]{64}$' -or
         $asset[0].size -lt 1 -or $asset[0].size -gt 52428800 -or

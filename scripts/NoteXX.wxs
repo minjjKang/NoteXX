@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="NoteXX" Language="1033" Version="$(var.Version)" Manufacturer="minjjKang" UpgradeCode="4FACCC90-A351-4AA2-AED6-39AA68746A1F">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" Platform="x64"/>
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of NoteXX is installed." Schedule="afterInstallInitialize"/>
+    <MediaTemplate EmbedCab="yes"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/minjjKang/NoteXX"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="Programs" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="NoteXX">
+            <Component Id="Application" Guid="7A80BEFA-050C-4882-997C-305EC3D51F5C" Win64="yes">
+              <RegistryValue Root="HKCU" Key="Software\NoteXX" Name="InstallPath" Type="string" Value="[INSTALLDIR]" KeyPath="yes"/>
+              <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\notexx.exe" Type="string" Value="[#Editor]"/>
+              <File Id="Editor" Source="$(var.Exe)" Name="NoteXX.exe"/>
+              <File Id="Notices" Source="THIRD-PARTY-NOTICES.txt"/>
+              <Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="NoteXX" Target="[#Editor]" WorkingDirectory="INSTALLDIR"/>
+              <RemoveFolder Id="RemoveApp" On="uninstall"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder"/>
+    </Directory>
+    <Feature Id="Main" Title="NoteXX" Level="1"><ComponentRef Id="Application"/></Feature>
+  </Product>
+</Wix>

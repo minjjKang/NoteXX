@@ -386,7 +386,6 @@ impl App {
                 }
             }
             Cmd::Automatic => self.change_settings(i, cmd)?,
-            Cmd::Alias if alias::package_family().is_some() => alias::open_settings()?,
             Cmd::Alias => {
                 let enable = !alias::active()?;
                 let prompt = if enable && alias::legacy_active()? {
@@ -452,15 +451,18 @@ impl App {
         {
             return Ok(());
         }
+        let installed = std::env::var_os("LOCALAPPDATA")
+            .map(|d| PathBuf::from(d).join(r"Programs\NoteXX\NoteXX.exe"));
         let silent = !manual
-            && alias::package_family().is_some()
+            && installed.is_some()
+            && installed == std::env::current_exe().ok()
             && self
                 .windows
                 .iter()
                 .all(|w| w.empty_session() && !w.frame.visible());
         if !silent {
             self.show(self.recent());
-            if !dialog::confirm(owner,&format!("NoteXX {version} 업데이트를 설치할까요?\n\n열린 창을 닫고 MSIX 패키지를 설치한 뒤 다시 시작합니다. 저장하지 않은 변경 사항은 먼저 확인합니다.")){return Ok(())}
+            if !dialog::confirm(owner,&format!("NoteXX {version} 업데이트를 설치할까요?\n\n열린 창을 닫고 MSI 패키지를 설치한 뒤 다시 시작합니다. 저장하지 않은 변경 사항은 먼저 확인합니다.")){return Ok(())}
             for w in &mut self.windows {
                 if !w.confirm_all()? {
                     return Ok(());

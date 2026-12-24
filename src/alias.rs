@@ -371,39 +371,6 @@ fn disable(path: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub fn package_family() -> Option<String> {
-    use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
-    let mut buf = [0u16; 128];
-    let mut n = buf.len() as u32;
-    if unsafe { GetCurrentPackageFamilyName(&mut n, buf.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    Some(String::from_utf16_lossy(&buf[..n as usize - 1]))
-}
-
-pub fn open_settings() -> io::Result<()> {
-    use windows_sys::{
-        core::w,
-        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-    };
-    let result = unsafe {
-        ShellExecuteW(
-            null_mut(),
-            w!("open"),
-            w!("ms-settings:appsfeatures-appexecutionalias"),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if result as isize <= 32 {
-        return Err(io::Error::other(
-            "Windows 설정 → 앱 → 고급 앱 설정 → 앱 실행 별칭을 열어 주세요.",
-        ));
-    }
-    Ok(())
-}
-
 pub fn active() -> io::Result<bool> {
     state(NOTEPAD, &std::env::current_exe()?)
 }

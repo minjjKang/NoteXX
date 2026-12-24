@@ -419,14 +419,8 @@ impl Canvas<'_> {
             ),
             (
                 "\u{e756}",
-                if d.packaged {
-                    "Windows 앱 실행 별칭"
-                } else {
-                    "Win + R에서 notepad 연결"
-                },
-                if d.packaged {
-                    "Windows 설정에서 notexx와 notepad를 관리합니다."
-                } else if d.legacy_alias {
+                "Win + R에서 notepad 연결",
+                if d.legacy_alias {
                     "기존 연결을 NoteXX로 옮기려면 이 옵션을 켜세요."
                 } else {
                     "현재 사용자에게만 적용되며 언제든 복원할 수 있습니다."
@@ -504,13 +498,6 @@ impl Canvas<'_> {
                 self.center(
                     Rect::new(r.right() - p(40), r.y, p(26), r.h),
                     "\u{e76c}",
-                    f.caption,
-                    c.dim,
-                );
-            } else if i == 4 && d.packaged {
-                self.center(
-                    Rect::new(r.right() - p(52), r.y, p(36), r.h),
-                    "\u{e8a7}",
                     f.caption,
                     c.dim,
                 );
