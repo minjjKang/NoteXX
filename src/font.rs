@@ -73,6 +73,10 @@ impl Font {
         read_name(&self.face)
     }
 
+    // RTF stores font sizes in half-points. Use the same rounding in Rich Edit.
+    pub fn heading_half_points(self, level: u8) -> i32 {
+        (self.size as i32 * 2 * (18 - level as i32) + 5) / 10
+    }
     pub fn sample(self, dpi: i32) -> HFONT {
         let spec = LOGFONTW {
             lfFaceName: self.face,

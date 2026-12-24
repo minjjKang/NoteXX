@@ -359,8 +359,16 @@ impl Window {
             self.index.borrow_mut().invalidate();
             self.tasks.borrow_mut().clear();
             self.status();
-            if self.view() != View::Write && !self.panel() {
-                self.frame.preview_later();
+            if !self.panel() && self.view() != View::Write {
+                if self.view() == View::Styled && self.source().len() <= 32 * 1024 {
+                    // The app drains content events before the next WM_PAINT.
+                    self.frame.cancel_preview();
+                    if self.render(false).is_err() {
+                        self.frame.preview_later();
+                    }
+                } else {
+                    self.frame.preview_later();
+                }
             }
         }
     }
@@ -586,8 +594,12 @@ impl Window {
         let colors = Palette::new(d.dark);
         let font = d.settings.font;
         drop(d);
-        let source = if styled && ed.len() <= PREVIEW_LIMIT {
-            Some(ed.text()?)
+        let source = if styled {
+            Some(if ed.len() <= PREVIEW_LIMIT {
+                ed.text()?
+            } else {
+                String::new()
+            })
         } else {
             None
         };
@@ -598,6 +610,9 @@ impl Window {
             return Ok(());
         }
         if self.view() == View::Styled {
+            if self.frame.composing.get() == self.source().0 {
+                return Ok(());
+            }
             return self.style_source(true);
         }
         self.ensure_preview()?;
@@ -606,23 +621,25 @@ impl Window {
         let dark = d.dark;
         let twips = (self.frame.scale.get().dip(width) - 65).max(100) * 1500 / d.settings.zoom;
         let zoom = d.settings.zoom;
+        let font = d.settings.font;
         drop(d);
         let preview = Edit(self.frame.preview.get());
         let rtf = if self.source().len() > PREVIEW_LIMIT {
-            markdown::render(
+            markdown::render_with_font(
                 "큰 문서는 미리보기를 생략합니다. 편집 보기에서 원본을 확인하세요.",
                 dark,
                 twips,
+                font,
             )
         } else {
-            markdown::render(&self.source().text()?, dark, twips)
+            markdown::render_with_font(&self.source().text()?, dark, twips, font)
         };
         let position = if reset {
             self.tabs[self.active].read_position.get()
         } else {
             preview.top_character()
         };
-        preview.set_preview(&rtf.rtf, position)?;
+        preview.set_preview(&rtf.rtf, position, font)?;
         self.width_dependent.set(rtf.has_table || rtf.has_image);
         let units = preview.units(false)?;
         let mut tasks = self.tasks.borrow_mut();
@@ -815,6 +832,7 @@ impl Window {
             }
             d.active = self.count();
             d.panel = true;
+            d.notexx_alias = alias::notexx_active().unwrap_or(false);
             d.alias = alias;
             d.legacy_alias = legacy;
             d.search = Search::Closed;
@@ -1151,6 +1169,94 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn styled_typing_keeps_font_across_refresh_and_composition() {
+        let _guard = crate::edit::test_ui();
+        let mut w = test_window();
+        let ed = w.source();
+        w.set_view(View::Styled).unwrap();
+        let type_text = |s: &str| {
+            for c in s.encode_utf16() {
+                unsafe {
+                    SendMessageW(ed.0, WM_CHAR, c as usize, 1);
+                }
+                w.content_changed(ed.0);
+            }
+        };
+        type_text("# 제목");
+        assert_eq!(ed.test_font(true), ("Consolas".into(), 440, 1));
+        unsafe {
+            SendMessageW(ed.0, WM_KEYDOWN, 13, 1);
+        }
+        w.content_changed(ed.0);
+        type_text("본문 **bold**");
+        assert_eq!(ed.test_font(true), ("Consolas".into(), 260, 0));
+        for ch in "한글Ab".encode_utf16() {
+            unsafe {
+                SendMessageW(ed.0, WM_CHAR, ch as usize, 1);
+            }
+            let pos = ed.selection();
+            let immediately = ed.test_font(true);
+            w.content_changed(ed.0);
+            assert_eq!(ed.selection(), pos);
+            assert_eq!(immediately, ed.test_font(true));
+            assert_eq!(immediately, ("Consolas".into(), 260, 0));
+        }
+        w.frame.composing.set(ed.0);
+        ed.replace("\r# 조합");
+        let before = ed.test_font(true);
+        w.content_changed(ed.0);
+        w.render(false).unwrap();
+        assert_eq!(ed.test_font(true), before);
+        w.frame.composing.set(std::ptr::null_mut());
+        w.content_changed(ed.0);
+        assert_eq!(ed.test_font(true), ("Consolas".into(), 440, 1));
+        assert_eq!(ed.text().unwrap(), "# 제목\r본문 **bold**한글Ab\r# 조합");
+    }
+
+    #[test]
+    fn matching_font_runs_in_source_and_preview() {
+        use crate::font::{family, Font, Style};
+        let _guard = crate::edit::test_ui();
+        let mut w = test_window();
+        let ed = w.source();
+        ed.replace("# 제목 Title\r\r한글 Plain **Strong** `Code`\r\r```\rBlock\r```");
+        for name in ["Consolas", "맑은 고딕", "Segoe UI"] {
+            let font = Font {
+                face: family(name).unwrap(),
+                size: 15,
+                style: Style::Italic,
+            };
+            let cfg = Settings {
+                font,
+                ..Default::default()
+            };
+            w.preferences(cfg, false).unwrap();
+            w.set_view(View::Styled).unwrap();
+            let inspect = |editor: Edit, needle: &str| {
+                let text = editor.text().unwrap();
+                let pos = text[..text.find(needle).unwrap()].encode_utf16().count() as i32;
+                editor.select(pos, pos + needle.encode_utf16().count() as i32);
+                assert_eq!(editor.selected().unwrap(), needle);
+                editor.test_font(true)
+            };
+            let runs = ["제목", "Title", "한글", "Plain", "Strong", "Code", "Block"];
+            let styled = runs.map(|word| inspect(ed, word));
+            w.set_view(View::Split).unwrap();
+            let preview = Edit(w.frame.preview.get());
+
+            for (i, word) in runs.iter().enumerate() {
+                let expected = (
+                    name.to_string(),
+                    if i < 2 { 510 } else { 300 },
+                    if i < 2 || i == 4 { 3 } else { 2 },
+                );
+                assert_eq!(styled[i], expected, "styled {word}");
+                assert_eq!(inspect(preview, word), expected, "preview {word}");
+            }
+        }
+    }
+
+    #[test]
     fn changing_editor_font_preserves_content_history_and_preview_in_each_tab() {
         use crate::font::{family, Font, Style};
         let _guard = crate::edit::test_ui();
@@ -1166,7 +1272,7 @@ pub(crate) mod tests {
         second.select(2, 8);
         w.set_view(View::Split).unwrap();
         let preview = Edit(w.frame.preview.get());
-        let before = preview.font_for_test();
+        assert_eq!(preview.font_for_test().0, "Consolas");
         let cfg = Settings {
             font: Font {
                 face: family("Segoe UI").unwrap(),
@@ -1179,7 +1285,8 @@ pub(crate) mod tests {
         for ed in [first, second] {
             assert_eq!(ed.font_for_test(), ("Segoe UI".to_owned(), 420, 3));
         }
-        assert_eq!(preview.font_for_test(), before);
+        preview.select(0, 6);
+        assert_eq!(preview.test_font(true), ("Segoe UI".to_owned(), 710, 3));
         assert_eq!(first.selected().unwrap(), "원본");
         assert!(!first.modified());
         assert_eq!(second.selected().unwrap(), "NoteXX");

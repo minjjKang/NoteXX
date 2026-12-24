@@ -83,6 +83,7 @@ pub struct Display {
     pub dark: bool,
     pub settings: Settings,
     pub alias: bool,
+    pub notexx_alias: bool,
     pub legacy_alias: bool,
     pub checking: bool,
     pub position: String,
@@ -367,9 +368,14 @@ impl Layout {
             ));
             return;
         }
-        let pitch = ((self.area.h - first - p(12)) / 6).clamp(p(34), p(85));
-        for i in 0..6 {
-            let card = Rect::new(x, first + i * pitch, w, pitch - p(5));
+        let pitch = ((self.area.h - first - p(12)) / 7).clamp(p(29), p(85));
+        for i in 0..7 {
+            let card = Rect::new(
+                x,
+                first + i * pitch,
+                w,
+                pitch - if pitch < p(36) { p(1) } else { p(5) },
+            );
             self.cards.push(card);
             if i == 0 {
                 let tw = if width >= p(680) { p(78) } else { p(66) };
@@ -393,12 +399,13 @@ impl Layout {
                         Cmd::FontPage,
                         Cmd::Wrap,
                         Cmd::Background,
+                        Cmd::NoteXXAlias,
                         Cmd::Alias,
                         Cmd::Automatic,
                     ][(i - 1) as usize],
                     card,
                 );
-                if i == 5 {
+                if i == 6 {
                     self.add(
                         Cmd::CheckUpdate,
                         Rect::new(card.right() - p(194), card.mid_y() - p(13), p(119), p(26)),
@@ -433,7 +440,7 @@ mod tests {
                     };
                     let l = Layout::build(scale.px(width), scale.px(height), scale, &d);
                     assert_eq!(l.button(Cmd::Tab(0)).unwrap().x, scale.px(10));
-                    assert_eq!(l.cards.len(), if font_page { 2 } else { 6 });
+                    assert_eq!(l.cards.len(), if font_page { 2 } else { 7 });
                     for c in &l.cards {
                         assert!(
                             c.y >= l.title.bottom() && c.bottom() <= l.area.h && c.w > 0 && c.h > 0

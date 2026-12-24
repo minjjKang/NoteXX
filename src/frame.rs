@@ -73,6 +73,7 @@ pub struct Frame {
     pub scale: Cell<Scale>,
     fonts: RefCell<Fonts>,
     editor: Cell<HWND>,
+    pub composing: Cell<HWND>,
     pub preview: Cell<HWND>,
     pub wheel: Cell<i32>,
     overlay: HWND,
@@ -197,6 +198,7 @@ impl Frame {
                 layout: RefCell::default(),
                 fonts: RefCell::new(fonts),
                 editor: Cell::new(null_mut()),
+                composing: Cell::new(null_mut()),
                 preview: Cell::new(null_mut()),
                 wheel: Cell::new(0),
                 overlay,
@@ -501,6 +503,7 @@ impl Frame {
                             | Cmd::Automatic
                             | Cmd::CheckUpdate
                             | Cmd::Alias
+                            | Cmd::NoteXXAlias
                             | Cmd::Back
                             | Cmd::FontPage
                             | Cmd::FontReset
@@ -673,6 +676,23 @@ unsafe extern "system" fn editor_proc(
     id: usize,
     parent: usize,
 ) -> isize {
+    if id == 1
+        && matches!(
+            msg,
+            WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION | WM_NCDESTROY | WM_KILLFOCUS
+        )
+    {
+        if let Some(frame) = FRAMES.with(|f| f.borrow().get(&(parent as HWND)).cloned()) {
+            if msg == WM_IME_STARTCOMPOSITION {
+                frame.composing.set(hwnd);
+            } else if frame.composing.get() == hwnd {
+                frame.composing.set(null_mut());
+                if msg != WM_NCDESTROY {
+                    queue(parent as HWND, Event::Content(hwnd));
+                }
+            }
+        }
+    }
     if id == 2 && msg == WM_LBUTTONUP {
         queue(parent as HWND, Event::PreviewClick(coords(lp)));
     }

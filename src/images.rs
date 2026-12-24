@@ -220,7 +220,7 @@ mod tests {
         let window = crate::window::tests::test_window();
         let ed = crate::edit::Edit::create(window.hwnd(), true).unwrap();
         let pic = encode(Path::new("assets/notexx.png"), 3200, &mut 8000000).unwrap();
-        ed.set_preview(&format!(r"{{\rtf1\ansi A{pic}B}}"), 0)
+        ed.set_preview(&format!(r"{{\rtf1\ansi A{pic}B}}"), 0, Default::default())
             .unwrap();
         assert_eq!(ed.len(), 3);
         assert!(

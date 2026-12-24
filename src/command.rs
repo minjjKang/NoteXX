@@ -70,6 +70,7 @@ pub enum Cmd {
     CheckUpdate,
     Wrap,
     Alias,
+    NoteXXAlias,
     View(View),
     Mark(Mark),
     Markdown(bool),

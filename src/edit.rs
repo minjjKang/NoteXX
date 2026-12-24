@@ -58,7 +58,6 @@ const SF_TEXT: usize = 1;
 const SF_RTF: usize = 2;
 const SF_UNICODE: usize = 16;
 const CFM_FACE: u32 = 0x20000000;
-const CFM_CHARSET: u32 = 0x08000000;
 const CFM_BOLD: u32 = 1;
 const CFM_ITALIC: u32 = 2;
 const CFM_COLOR: u32 = 0x40000000;
@@ -245,6 +244,19 @@ impl Edit {
             }
             control.send(EM_SETUNDOLIMIT, 256, 0);
         }
+        // Keep a single logical face when the input language changes. The
+        // system still supplies missing glyphs (e.g. Hangul in Consolas).
+        const EM_GETLANGOPTIONS: u32 = WM_USER + 121;
+        const EM_SETLANGOPTIONS: u32 = WM_USER + 120;
+        const IMF_AUTOFONT: isize = 0x2;
+        const IMF_AUTOFONTSIZEADJUST: isize = 0x10;
+        const IMF_DUALFONT: isize = 0x80;
+        let lang = control.send(EM_GETLANGOPTIONS, 0, 0);
+        control.send(
+            EM_SETLANGOPTIONS,
+            0,
+            lang & !(IMF_AUTOFONT | IMF_AUTOFONTSIZEADJUST | IMF_DUALFONT),
+        );
         control.send(EM_EXLIMITTEXT, 0, MAX_BYTES as isize);
         Ok(control)
     }
@@ -298,12 +310,19 @@ impl Edit {
         self.set_modified(false);
         Ok(())
     }
-    pub fn set_preview(self, rtf: &str, position: i32) -> io::Result<()> {
+    pub fn set_preview(self, rtf: &str, position: i32, font: Font) -> io::Result<()> {
         let visible = unsafe { IsWindowVisible(self.0) != 0 };
         if visible {
             self.send(WM_SETREDRAW, 0, 0);
         }
         let result = self.stream(rtf.as_bytes(), SF_RTF);
+        let cf = CharFormat {
+            size: size_of::<CharFormat>() as u32,
+            mask: CFM_FACE,
+            face: font.face,
+            ..Default::default()
+        };
+        self.send(EM_SETCHARFORMAT, 4, (&cf as *const CharFormat) as isize);
         self.select(0, 0);
         if visible {
             self.send(WM_SETREDRAW, 1, 0);
@@ -764,7 +783,7 @@ mod tests {
         hidden_control(true, |ed| {
             let rtf =
                 crate::markdown::render("# NoteXX 💡\r\r**진하게**\r\r- [x] 완료", true, 4200);
-            ed.set_preview(&rtf.rtf, 0).unwrap();
+            ed.set_preview(&rtf.rtf, 0, Font::default()).unwrap();
             let text = ed.text().unwrap();
             assert!(text.starts_with("NoteXX 💡"), "{text:?}");
             assert!(text.contains("진하게"));

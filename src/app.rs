@@ -386,6 +386,25 @@ impl App {
                 }
             }
             Cmd::Automatic => self.change_settings(i, cmd)?,
+            Cmd::NoteXXAlias => {
+                let enable = !alias::notexx_active()?;
+                let exe = std::env::current_exe()?;
+                let prompt = if enable {
+                    format!("Win + R에서 notexx를 다음 경로에 연결할까요?\n\n{}\n\n기존 NoteXX 경로가 있으면 바뀝니다. notepad 연결은 그대로 유지됩니다.",exe.display())
+                } else {
+                    format!("Win + R에서 notexx 연결을 해제할까요?\n\n{}\n\nMSI를 다시 설치하거나 업데이트하면 다시 등록됩니다.",exe.display())
+                };
+                if dialog::confirm(hwnd, &prompt) {
+                    alias::configure_notexx(enable)?;
+                }
+                let active = alias::notexx_active()?;
+                for w in &self.windows {
+                    w.frame.screen.borrow_mut().notexx_alias = active;
+                    if w.panel() {
+                        w.frame.invalidate();
+                    }
+                }
+            }
             Cmd::Alias => {
                 let enable = !alias::active()?;
                 let prompt = if enable && alias::legacy_active()? {

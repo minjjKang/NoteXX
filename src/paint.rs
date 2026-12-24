@@ -419,11 +419,20 @@ impl Canvas<'_> {
             ),
             (
                 "\u{e756}",
+                "Win + R에서 notexx 연결",
+                if d.notexx_alias {
+                    "현재 실행 중인 NoteXX에 연결되어 있습니다."
+                } else {
+                    "설치판과 포터블 모두 현재 경로에 연결할 수 있습니다."
+                },
+            ),
+            (
+                "\u{e70f}",
                 "Win + R에서 notepad 연결",
                 if d.legacy_alias {
                     "기존 연결을 NoteXX로 옮기려면 이 옵션을 켜세요."
                 } else {
-                    "현재 사용자에게만 적용되며 언제든 복원할 수 있습니다."
+                    "Windows 메모장이 열리면 notexx 연결을 사용하세요."
                 },
             ),
             (
@@ -442,6 +451,7 @@ impl Canvas<'_> {
                         Cmd::FontPage,
                         Cmd::Wrap,
                         Cmd::Background,
+                        Cmd::NoteXXAlias,
                         Cmd::Alias,
                         Cmd::Automatic,
                     ][i],
@@ -457,7 +467,7 @@ impl Canvas<'_> {
             let offset = match i {
                 0 => 273,
                 1 => 245,
-                5 => 200,
+                6 => 200,
                 _ => 86,
             };
             let area = Rect::new(r.x + p(56), r.y, r.w - p(56 + offset), r.h);
@@ -507,6 +517,7 @@ impl Canvas<'_> {
                     false,
                     d.settings.wrap,
                     d.settings.background,
+                    d.notexx_alias,
                     d.alias,
                     d.settings.automatic,
                 ][i];
@@ -656,6 +667,7 @@ impl Canvas<'_> {
                     | Cmd::Background
                     | Cmd::Automatic
                     | Cmd::Alias
+                    | Cmd::NoteXXAlias
                     | Cmd::FontPage
                     | Cmd::Divider
             )

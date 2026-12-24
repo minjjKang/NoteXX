@@ -1,6 +1,6 @@
 [package]
 name = "notexx"
-version = "1.3.0"
+version = "1.3.1"
 edition = "2021"
 rust-version = "1.85"
 description = "NoteXX — Windows 11용 텍스트 및 Markdown 메모장"

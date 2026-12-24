@@ -8,6 +8,7 @@ use std::{
 };
 use windows_sys::Win32::{Foundation::ERROR_FILE_NOT_FOUND, System::Registry::*};
 
+const NOTEXX: &str = r"Software\Microsoft\Windows\CurrentVersion\App Paths\notexx.exe";
 const NOTEPAD: &str = r"Software\Microsoft\Windows\CurrentVersion\App Paths\notepad.exe";
 const BACKUP: &str = "NoteXX.AppPaths.Backup.v1";
 const LEGACY_BACKUP: &str = "Yeobaek.AppPaths.Backup.v1";
@@ -29,7 +30,32 @@ impl Value {
         }
     }
 
+    fn matches_exe(&self, exe: &Path) -> bool {
+        use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
+        if self.kind != REG_SZ || self.bytes.len() % 2 != 0 {
+            return false;
+        }
+        let stored: Vec<u16> = self
+            .bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        let actual = wide_os(exe.as_os_str());
+        stored.len() == actual.len()
+            && unsafe {
+                CompareStringOrdinal(
+                    stored.as_ptr(),
+                    stored.len() as i32,
+                    actual.as_ptr(),
+                    actual.len() as i32,
+                    1,
+                ) == CSTR_EQUAL
+            }
+    }
     fn legacy_owner(&self) -> bool {
+        self.points_to("Yeobaek.exe")
+    }
+    fn points_to(&self, filename: &str) -> bool {
         use std::{ffi::OsString, os::windows::ffi::OsStringExt};
         if self.kind != REG_SZ || self.bytes.len() % 2 != 0 {
             return false;
@@ -47,7 +73,7 @@ impl Value {
         path.is_absolute()
             && path
                 .file_name()
-                .is_some_and(|n| n.eq_ignore_ascii_case("Yeobaek.exe"))
+                .is_some_and(|n| n.eq_ignore_ascii_case(filename))
     }
 }
 
@@ -249,7 +275,7 @@ fn state(path: &str, exe: &Path) -> io::Result<bool> {
         return Ok(false);
     };
     let owner = Backup::unpack(info)?.owner;
-    Ok(owner == Value::path(exe) && key.read("")?.as_ref() == Some(&owner))
+    Ok(owner.matches_exe(exe) && key.read("")?.as_ref() == Some(&owner))
 }
 
 fn legacy(key: &Key, current: &Option<Value>) -> io::Result<Option<Backup>> {
@@ -281,9 +307,9 @@ fn enable(path: &str, exe: &Path) -> io::Result<()> {
         let current = key.read("")?;
         if let Some(old) = key.read(BACKUP)? {
             let mut backup = Backup::unpack(old.clone())?;
-            if current.as_ref() == Some(&backup.owner) {
+            if current.is_none() || current.as_ref() == Some(&backup.owner) {
                 let owner = Value::path(exe);
-                if backup.owner == owner {
+                if current.as_ref() == Some(&owner) && backup.owner == owner {
                     return Ok(());
                 }
                 // Rebind only after opt-in, retaining the original restore target.
@@ -371,20 +397,130 @@ fn disable(path: &str) -> io::Result<()> {
     Ok(())
 }
 
+// MSI writes just the default value. Keep this key interchangeable with
+// the installer, independent from the reversible notepad override.
+fn own_state(path: &str, exe: &Path) -> io::Result<bool> {
+    let Some(key) = Key::open(path, false)? else {
+        return Ok(false);
+    };
+    let Some(value) = key.read("")? else {
+        return Ok(false);
+    };
+    Ok(value.matches_exe(exe))
+}
+fn set_own(path: &str, exe: &Path, on: bool) -> io::Result<()> {
+    let (key, created) = if on {
+        Key::create(path)?
+    } else if let Some(k) = Key::open(path, true)? {
+        (k, false)
+    } else {
+        return Ok(());
+    };
+    let result = (|| {
+        let current = key.read("")?;
+        let target = Value::path(exe);
+        if on {
+            if current
+                .as_ref()
+                .is_some_and(|v| v != &target && !v.points_to("NoteXX.exe"))
+            {
+                return Err(io::Error::other(
+                    "다른 앱이 notexx를 사용하고 있어 연결을 변경하지 않았습니다.",
+                ));
+            }
+            if key.read("")? != current {
+                return Err(io::Error::other(
+                    "연결이 변경되었습니다. 다시 시도해 주세요.",
+                ));
+            }
+            key.write("", &target)?;
+        } else if current.as_ref().is_some_and(|v| v.matches_exe(exe)) {
+            key.remove("")?;
+            key.remove_if_empty(path)?;
+        } else if current.is_some() {
+            return Err(io::Error::other(
+                "현재 앱의 연결이 아니므로 해제하지 않았습니다.",
+            ));
+        }
+        Ok(())
+    })();
+    if result.is_err() && created {
+        let _ = key.remove_if_empty(path);
+    }
+    result?;
+    if own_state(path, exe)? != on {
+        return Err(io::Error::other("notexx 연결을 확인하지 못했습니다."));
+    }
+    Ok(())
+}
+pub fn notexx_active() -> io::Result<bool> {
+    own_state(NOTEXX, &std::env::current_exe()?)
+}
+pub fn configure_notexx(on: bool) -> io::Result<()> {
+    set_own(NOTEXX, &std::env::current_exe()?, on)
+}
+
 pub fn active() -> io::Result<bool> {
     state(NOTEPAD, &std::env::current_exe()?)
 }
 pub fn configure(on: bool) -> io::Result<()> {
     if on {
-        enable(NOTEPAD, &std::env::current_exe()?)
+        enable(NOTEPAD, &std::env::current_exe()?)?;
     } else {
-        disable(NOTEPAD)
+        disable(NOTEPAD)?;
     }
+    if active()? != on {
+        return Err(io::Error::other(
+            "notepad 연결을 확인하지 못했습니다. Win + R에서 notexx를 사용해 주세요.",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn own_name_handles_msi_portable_and_conflicts() {
+        let path = format!(r"Software\NoteXX.OwnNameTest.{}", std::process::id());
+        let installed = Path::new(r"C:\Programs\NoteXX\NoteXX.exe");
+        let portable = Path::new(r"C:\한글 경로\NoteXX.exe");
+        let (key, created) = Key::create(&path).unwrap();
+        assert!(created);
+        key.write("", &Value::path(installed)).unwrap();
+        assert!(own_state(&path, installed).unwrap());
+        assert!(own_state(&path, Path::new(r"c:\Programs\notexx\notexx.exe")).unwrap());
+        set_own(&path, portable, true).unwrap();
+        assert!(own_state(&path, portable).unwrap());
+        assert!(set_own(&path, installed, false).is_err());
+        let other = Value::path(Path::new(r"C:\Another.exe"));
+        key.write("", &other).unwrap();
+        assert!(set_own(&path, portable, true).is_err());
+        assert_eq!(key.read("").unwrap(), Some(other));
+        key.remove("").unwrap();
+        drop(key);
+        set_own(&path, portable, true).unwrap();
+        set_own(&path, portable, false).unwrap();
+        assert!(Key::open(&path, false).unwrap().is_none());
+    }
+    #[test]
+    fn repair_missing_target_keeps_original() {
+        let path = format!(r"Software\NoteXX.RepairTest.{}", std::process::id());
+        let (key, created) = Key::create(&path).unwrap();
+        assert!(created);
+        let original = Value::path(Path::new(r"C:\Windows\notepad.exe"));
+        let exe = Path::new(r"C:\한글 경로\NoteXX.exe");
+        key.write("", &original).unwrap();
+        enable(&path, exe).unwrap();
+        key.remove("").unwrap();
+        enable(&path, exe).unwrap();
+        assert!(state(&path, exe).unwrap());
+        disable(&path).unwrap();
+        assert_eq!(key.read("").unwrap(), Some(original));
+        key.remove("").unwrap();
+        key.remove_if_empty(&path).unwrap();
+    }
+
     #[test]
     fn roundtrip_only_in_scratch_key() {
         let path = format!(r"Software\NoteXX.AliasTest.{}", std::process::id());

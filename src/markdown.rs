@@ -1,5 +1,6 @@
 //! Convert Markdown to native Rich Edit paragraphs. Only our renderer emits RTF
 //! commands. All document strings are escaped, including inline HTML.
+use crate::font::Font;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::fmt::Write;
 
@@ -124,6 +125,7 @@ fn escape(out: &mut String, text: &str) {
 }
 
 struct Writer {
+    base: String,
     out: String,
     lists: Vec<Option<u64>>,
     quote: usize,
@@ -152,11 +154,12 @@ impl Writer {
         }
         write!(
             self.out,
-            r"\pard\plain\f0\fs24\cf1\sl290\slmult1\li{left}{kind}"
+            r"\pard\plain{}\cf1\sl290\slmult1\li{left}{kind}",
+            self.base
         )
         .unwrap();
         if self.quote > 0 {
-            self.out.push_str(r"\cf3");
+            self.out.push_str(r"\i\cf3");
         }
         if self.bullet.is_some() {
             write!(self.out, r"\fi-300\tx{left}").unwrap();
@@ -203,9 +206,30 @@ pub struct Rendered {
     pub tasks: Vec<(usize, i32, bool)>,
 }
 
+#[cfg(test)]
 pub fn render(markdown: &str, dark: bool, width_twips: i32) -> Rendered {
+    render_with_font(markdown, dark, width_twips, Font::default())
+}
+
+pub fn render_with_font(markdown: &str, dark: bool, width_twips: i32, font: Font) -> Rendered {
     let mut out = String::with_capacity(markdown.len().saturating_add(1024));
-    out.push_str(r"{\rtf1\ansi\ansicpg1252\deff0\uc1{\fonttbl{\f0\fnil Segoe UI;}{\f1\fmodern Consolas;}{\f2\fnil Segoe UI Semibold;}}{\colortbl;");
+    out.push_str(r"{\rtf1\ansi\ansicpg1252\deff0\uc1{\fonttbl{\f0\fnil\fcharset1 ");
+    // Font names in legacy RTF headers are code-page dependent. The
+    // control receives the exact UTF-16 family after streaming.
+    let name = font.name();
+    if name.is_ascii() {
+        escape(&mut out, &name.replace(';', ""));
+    } else {
+        out.push_str("Arial");
+    }
+    out.push_str(r";}}{\colortbl;");
+    let mut base = format!(r"\f0\fs{}", font.size as i32 * 2);
+    if font.style.bold() {
+        base.push_str(r"\b");
+    }
+    if font.style.italic() {
+        base.push_str(r"\i");
+    }
     let colors = if dark {
         [0xf1f2f4, 0x71d6df, 0xb2bdc7, 0x303e47, 0x99e2d7]
     } else {
@@ -225,6 +249,7 @@ pub fn render(markdown: &str, dark: bool, width_twips: i32) -> Rendered {
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut w = Writer {
+        base,
         out,
         lists: Vec::new(),
         quote: 0,
@@ -250,9 +275,9 @@ pub fn render(markdown: &str, dark: bool, width_twips: i32) -> Rendered {
             Event::Start(tag) => match tag {
                 Tag::Heading { level, .. } => {
                     w.marker();
-                    let size = [42, 34, 29, 26, 24, 23][level as usize - 1];
+                    let size = font.heading_half_points(level as u8);
                     let space = if w.starts.is_empty() { 0 } else { 170 };
-                    w.start(&format!(r"\f2\b\fs{size}\sb{space}\sa115\sl260\slmult1"));
+                    w.start(&format!(r"\b\fs{size}\sb{space}\sa115\sl260\slmult1"));
                 }
                 Tag::Paragraph if w.bullet.is_none() => w.start(""),
                 Tag::BlockQuote(_) => {
@@ -278,11 +303,11 @@ pub fn render(markdown: &str, dark: bool, width_twips: i32) -> Rendered {
                 Tag::CodeBlock(_) => {
                     w.marker();
                     w.code = true;
-                    w.start(r"\f1\fs22\cf5\highlight4\sb60\sa180\sl295\slmult1");
+                    w.start(r"\cf5\highlight4\sb60\sa180\sl295\slmult1");
                 }
                 Tag::HtmlBlock => {
                     w.marker();
-                    w.start(r"\f1\fs22\cf3\sa150");
+                    w.start(r"\cf3\sa150");
                 }
                 Tag::Table(align) => {
                     w.marker();
@@ -350,7 +375,7 @@ pub fn render(markdown: &str, dark: bool, width_twips: i32) -> Rendered {
             }
             Event::Code(s) => {
                 w.marker();
-                w.out.push_str(r"{\f1\fs22\cf5\highlight4 ");
+                w.out.push_str(r"{\cf5\highlight4 ");
                 w.text(&s);
                 w.out.push('}');
             }
@@ -466,7 +491,7 @@ mod tests {
         .rtf;
         assert!(rtf.is_ascii());
         for part in [
-            r"\fs42",
+            r"\fs44",
             r"\u9745?",
             r"{\b bold}",
             r"{\strike strike}",
