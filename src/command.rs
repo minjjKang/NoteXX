@@ -124,6 +124,7 @@ pub enum Cmd {
     Automatic,
     CheckUpdate,
     Wrap,
+    HideMarkdown,
     Alias,
     NoteXXAlias,
     View(View),
@@ -233,6 +234,7 @@ impl Cmd {
             | OpenPro => mode == Mode::Light,
             Mark(_)
             | View(_)
+            | HideMarkdown
             | Divider
             | BooksDivider
             | NotesDivider

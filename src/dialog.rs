@@ -164,6 +164,25 @@ fn can_paste() -> bool {
     unsafe { IsClipboardFormatAvailable(13) != 0 || IsClipboardFormatAvailable(1) != 0 }
 }
 
+pub enum ImageAction {
+    Copy,
+    OpenFolder,
+    Reset,
+}
+pub fn image_menu(hwnd: HWND, pt: POINT, dark: bool, can_reset: bool) -> Option<ImageAction> {
+    let mut m = Popup::new();
+    m.item("이미지 복사(&C)", Cmd::Copy);
+    m.item("이미지 파일 위치 열기(&O)", Cmd::Library(Lib::OpenFolder));
+    m.sep();
+    m.option("이미지 크기 초기화(&R)", Cmd::Choice(0), false, can_reset);
+    match m.show(hwnd, pt, false, dark)? {
+        Cmd::Copy => Some(ImageAction::Copy),
+        Cmd::Library(Lib::OpenFolder) => Some(ImageAction::OpenFolder),
+        Cmd::Choice(0) => Some(ImageAction::Reset),
+        _ => None,
+    }
+}
+
 pub fn context(
     hwnd: HWND,
     pt: POINT,
@@ -371,6 +390,11 @@ pub fn menu(
                     d.view == View::Preview,
                 );
                 m.sep();
+                m.check(
+                    "현재 줄에만 Markdown 기호 표시",
+                    Cmd::HideMarkdown,
+                    d.settings.hide_markdown,
+                );
             }
             m.check("자동 줄 바꿈(&W)\tAlt+Z", Cmd::Wrap, d.current_view().wrap);
             m.item("확대\tCtrl++", Cmd::Zoom(10));

@@ -417,12 +417,19 @@ impl Columns {
     // Render text, highlights and carets into one bitmap. The display never
     // sees a bare text frame between two multi-cursor frames.
     pub unsafe fn paint(&mut self, ed: Edit, dark: bool, font: Font) {
+        ed.paint_buffered(self.preediting(), |dc| self.paint_rows(ed, dc, dark, font));
+    }
+}
+
+impl Edit {
+    pub unsafe fn paint_buffered(self, extend: bool, overlay: impl FnOnce(HDC)) {
+        let ed = self;
         let mut ps = PAINTSTRUCT::default();
         let dest = BeginPaint(ed.0, &mut ps);
         let mut r = ps.rcPaint;
         // The inline preview shifts the suffix horizontally. Include the
         // source pixels even if only part of a line was exposed.
-        if self.preediting() {
+        if extend {
             let mut client = RECT::default();
             GetClientRect(ed.0, &mut client);
             r.left = client.left;
@@ -435,14 +442,16 @@ impl Columns {
                 dc = dest;
             }
             ed.send(WM_PRINTCLIENT, dc as usize, PRF_CLIENT as isize);
-            self.paint_rows(ed, dc, dark, font);
+            overlay(dc);
             if buffer != 0 {
                 EndBufferedPaint(buffer, 1);
             }
         }
         EndPaint(ed.0, &ps);
     }
+}
 
+impl Columns {
     pub(crate) unsafe fn paint_rows(&mut self, ed: Edit, dc: HDC, dark: bool, font: Font) {
         let Some(doc) = ed.text_document() else {
             return;

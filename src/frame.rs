@@ -1,5 +1,6 @@
 //! Win32 frame and chrome. Drawing and synchronous hit testing only use a
 //! presentation snapshot. Commands that touch documents are dispatched later.
+mod pictures;
 mod resize;
 mod sidebar;
 mod tabs;
@@ -130,6 +131,8 @@ pub struct Frame {
     fonts: RefCell<Fonts>,
     editor: Cell<HWND>,
     pub columns: RefCell<edit::Columns>,
+    pub pictures: RefCell<edit::Pictures>,
+    image_drag: RefCell<Option<pictures::Drag>>,
     editor_host: Cell<HWND>,
     pub composing: Cell<HWND>,
     pub note_save: crate::event::SaveThrottle,
@@ -301,6 +304,8 @@ impl Frame {
                 preview: Cell::new(null_mut()),
                 wheel: Cell::new(0),
                 columns: RefCell::default(),
+                pictures: RefCell::default(),
+                image_drag: RefCell::default(),
                 overlay,
                 query,
                 replacement,
@@ -549,6 +554,8 @@ impl Frame {
         let previous = self.editor.replace(editor.0);
         let old_host = self.editor_host.replace(host);
         if previous != editor.0 {
+            self.cancel_image_drag();
+            self.pictures.replace(Default::default());
             self.columns.borrow_mut().clear(Edit(previous));
             unsafe {
                 SetWindowSubclass(editor.0, Some(editor_proc), 1, self.hwnd as usize);
@@ -1131,6 +1138,32 @@ unsafe extern "system" fn editor_proc(
                 frame.composing.set(null_mut());
                 if msg != WM_NCDESTROY {
                     queue(parent as HWND, Event::Content(hwnd));
+                }
+            }
+        }
+    }
+    if matches!(
+        msg,
+        WM_PRINTCLIENT
+            | WM_PAINT
+            | WM_ERASEBKGND
+            | WM_SETCURSOR
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONDBLCLK
+            | WM_RBUTTONDOWN
+            | WM_RBUTTONUP
+            | WM_MOUSEMOVE
+            | WM_LBUTTONUP
+            | WM_CANCELMODE
+            | WM_CAPTURECHANGED
+    ) {
+        if let Some(frame) = FRAMES.with(|f| f.borrow().get(&(parent as HWND)).cloned()) {
+            if !(msg == WM_PAINT
+                && id == 1
+                && frame.columns.try_borrow().is_ok_and(|c| c.count() > 0))
+            {
+                if let Some(result) = frame.picture_input(Edit(hwnd), msg, wp, lp) {
+                    return result;
                 }
             }
         }
@@ -1723,7 +1756,9 @@ mod tests {
             assert_eq!(style(), initial);
             let mut bounds = RECT::default();
             GetWindowRect(hwnd, &mut bounds);
-            for dx in [24, -12] {
+            // Shrink first so the growth step stays below the system's
+            // maximum tracking width even on a 1280-pixel desktop.
+            for dx in [-24, 12] {
                 bounds.right += dx;
                 SendMessageW(
                     hwnd,

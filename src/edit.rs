@@ -2,18 +2,20 @@
 //! Layouts follow richedit.h (four-byte packing, including on x64).
 mod columns;
 pub use columns::Columns;
-mod ole;
+mod pictures;
 mod style;
 use crate::{
     document::{wide, MAX_BYTES},
     font::Font,
     markdown::Mark,
 };
+pub use pictures::Pictures;
 use std::{
     io,
     mem::size_of,
     ptr::{null, null_mut},
 };
+pub use style::Syntax;
 use windows_sys::{
     core::w,
     Win32::{
@@ -239,7 +241,6 @@ impl Edit {
         }
         let control = Self(hwnd);
         if preview {
-            ole::install(control);
             control.send(EM_SETUNDOLIMIT, 0, 0);
             control.send(EM_SETREADONLY, 1, 0);
         } else {
@@ -407,7 +408,7 @@ impl Edit {
         }
         self.send(EM_SETBKGNDCOLOR, 0, paper as isize);
         if let Some(font) = font {
-            let _ = self.style(font, ink, ink, None);
+            let _ = self.style(font, ink, ink, None, None, &mut Pictures::default());
             self.set_modified(was_modified);
         }
     }
@@ -787,7 +788,9 @@ impl Edit {
                 .or_else(|| self.match_range(&needle, 0, -1, false, case))
         };
         if let Some(range) = target {
-            self.select(range.start, range.end);
+            if !self.select_exact(range) {
+                return false;
+            }
             self.command(EM_SCROLLCARET);
             true
         } else {

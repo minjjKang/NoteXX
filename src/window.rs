@@ -5,7 +5,7 @@ use crate::{
     command::{Cmd, Mode, Search, SettingsPage, View},
     dialog,
     document::{self, wide, Format, Stamp},
-    edit::{Edit, TextIndex, EM_REDO},
+    edit::{Edit, Pictures, Syntax, TextIndex, EM_REDO},
     frame::Frame,
     layout::{TabFace, TabTarget},
     markdown,
@@ -151,6 +151,7 @@ pub struct Window {
     library: Option<Library>,
     active: usize,
     index: std::cell::RefCell<TextIndex>,
+    syntax: std::cell::RefCell<Option<Syntax>>,
     scroll_map: std::cell::RefCell<markdown::ScrollMap>,
     tasks: std::cell::RefCell<Vec<(i32, i32, bool)>>,
     // Only tables and images bake the available width into the RTF.
@@ -184,6 +185,7 @@ impl Window {
             tabs: Vec::new(),
             active: 0,
             index: std::cell::RefCell::default(),
+            syntax: std::cell::RefCell::default(),
             scroll_map: std::cell::RefCell::default(),
             tasks: Default::default(),
             preview_width_twips: std::cell::Cell::new(None),
@@ -457,6 +459,7 @@ impl Window {
         }
         if i == self.active {
             self.index.borrow_mut().invalidate();
+            self.syntax.take();
             self.tasks.borrow_mut().clear();
             self.status();
             if !self.panel() && self.view() != View::Write {
@@ -469,6 +472,14 @@ impl Window {
                 } else {
                     self.frame.preview_later();
                 }
+            }
+        }
+    }
+    pub fn cursor_changed(&self) {
+        self.status();
+        if self.view() == View::Styled && self.frame.composing.get() != self.source().0 {
+            if let Some(syntax) = self.syntax.borrow_mut().as_mut() {
+                syntax.reveal(self.source(), self.source().selection());
             }
         }
     }
@@ -796,6 +807,7 @@ impl Window {
         let d = self.frame.screen.borrow();
         let colors = Palette::for_display(&d);
         let font = d.current_view().font;
+        let hide = d.settings.hide_markdown;
         drop(d);
         let source = if styled {
             Some(if ed.len() <= PREVIEW_LIMIT {
@@ -806,18 +818,33 @@ impl Window {
         } else {
             None
         };
-        ed.style(font, colors.ink, colors.accent, source.as_deref())
+        let width = self.preview_width();
+        let mut syntax = source.as_deref().filter(|_| hide).map(Syntax::new);
+        ed.style(
+            font,
+            colors.ink,
+            colors.accent,
+            source.as_deref().map(|s| (s, width)),
+            syntax.as_mut(),
+            &mut self.frame.pictures.borrow_mut(),
+        )?;
+        self.syntax.replace(syntax);
+        self.preview_width_twips
+            .set(self.frame.pictures.borrow().active(ed).then_some(width));
+        Ok(())
     }
     fn preview_width(&self) -> i32 {
-        let width = self.frame.layout.borrow().preview.w;
+        let layout = self.frame.layout.borrow();
+        let width = if self.view() == View::Styled {
+            layout.editor.w
+        } else {
+            layout.preview.w
+        };
         let zoom = self.frame.screen.borrow().settings.zoom;
         (self.frame.scale.get().dip(width) - 65).max(100) * 1500 / zoom
     }
     pub fn resized(&self) -> io::Result<()> {
-        if self.panel()
-            || !self.has_document()
-            || !matches!(self.view(), View::Split | View::Preview)
-        {
+        if self.panel() || !self.has_document() || self.view() == View::Write {
             return Ok(());
         }
         // Rich Edit wraps the existing text during WM_SIZE. Restreaming it
@@ -878,7 +905,10 @@ impl Window {
             &mut self.tasks.borrow_mut(),
         )?;
         self.preview_width_twips
-            .set((rtf.has_table || rtf.has_image).then_some(twips));
+            .set((rtf.has_table || !rtf.images.is_empty()).then_some(twips));
+        self.frame
+            .pictures
+            .replace(Pictures::preview(preview, &units, rtf.images));
 
         preview.zoom(zoom);
         self.scroll_map.replace(markdown::ScrollMap::build(
@@ -887,6 +917,54 @@ impl Window {
             &units,
         ));
         self.scroll();
+        Ok(())
+    }
+    pub fn resize_image(&self, link: &crate::images::Link, width: Option<i32>) -> io::Result<()> {
+        let Some(offset) = link.offset else {
+            return Ok(());
+        };
+        let ed = self.source();
+        let text = ed.text()?;
+        // A delayed preview can outlive an edit. Never replace text at a
+        // stale offset, or links that were resolved through a reference.
+        if self.view() == View::Write
+            || !text
+                .get(offset..)
+                .and_then(|s| s.strip_prefix(&link.uri))
+                .is_some_and(|s| s.starts_with([')', ' ', '\t', '\r']))
+        {
+            return Ok(());
+        }
+        let replacement = link.resized(width);
+        if replacement == link.uri {
+            return Ok(());
+        }
+        let start = text[..offset].encode_utf16().count() as i32;
+        let end = start + link.uri.len() as i32;
+        let after = start + replacement.len() as i32;
+        let adjust = |p: i32| {
+            if p >= end {
+                p + after - end
+            } else {
+                p.min(after)
+            }
+        };
+        let sel = ed.selection();
+        let top = ed.top_character();
+        let range = crate::edit::Range { start, end };
+        if !ed.select_exact(range) {
+            ed.select(sel.start, sel.end);
+            self.render(false)?;
+            return Err(io::Error::other("이미지 링크를 선택할 수 없습니다."));
+        }
+        ed.replace(&replacement);
+        ed.select(adjust(sel.start), adjust(sel.end));
+        ed.scroll_to(adjust(top));
+        self.content_changed(ed.0);
+        if self.view() != View::Styled || ed.len() > 32 * 1024 {
+            self.frame.cancel_preview();
+            self.render(false)?;
+        }
         Ok(())
     }
     pub fn toggle_task(&self, pt: windows_sys::Win32::Foundation::POINT) -> io::Result<()> {
@@ -949,10 +1027,14 @@ impl Window {
         if matches!(view, View::Split | View::Preview) {
             self.ensure_preview()?;
         }
+        self.frame.cancel_image_drag();
         let tab = &mut self.tabs[self.active];
         let from_write = matches!(tab.view, View::Write | View::Styled);
         if tab.view == View::Styled && view != View::Styled {
             self.style_source(false)?;
+        }
+        if view == View::Write {
+            self.frame.pictures.replace(Default::default());
         }
         let tab = &mut self.tabs[self.active];
         tab.view = view;
@@ -977,6 +1059,9 @@ impl Window {
         if self.view() != View::Preview {
             self.source().zoom(zoom);
         }
+        if self.view() == View::Styled && self.preview_width_twips.get().is_some() {
+            self.frame.preview_later();
+        }
         if matches!(self.view(), View::Split | View::Preview) && !self.frame.preview.get().is_null()
         {
             Edit(self.frame.preview.get()).zoom(zoom);
@@ -992,6 +1077,7 @@ impl Window {
         self.remember_positions();
         let mut d = self.frame.screen.borrow_mut();
         let old_zoom = d.settings.zoom;
+        let hide_changed = d.settings.hide_markdown != cfg.hide_markdown;
         let old = d.current_view();
         let view = cfg.view(d.mode());
         let theme_changed = d.dark != dark;
@@ -1027,7 +1113,12 @@ impl Window {
             self.frame.theme();
         }
         self.frame.reflow();
-        if theme_changed || accent_changed || old.font != view.font || old_zoom != cfg.zoom {
+        if theme_changed
+            || accent_changed
+            || old.font != view.font
+            || old_zoom != cfg.zoom
+            || (hide_changed && self.view() == View::Styled)
+        {
             self.render(false)?;
         }
         if !self.panel() {
@@ -1287,7 +1378,9 @@ impl Window {
                     let link = crate::images::paste(self.hwnd())?;
                     target.replace(&link);
                     self.content_changed(target.0);
-                    self.set_view(View::Split)?;
+                    if self.view() != View::Styled {
+                        self.set_view(View::Split)?;
+                    }
                 } else {
                     target.paste_text();
                 }
@@ -1442,6 +1535,85 @@ pub(crate) mod tests {
         resize(600);
         assert_ne!(w.preview_width(), original);
         assert_eq!(w.preview_width_twips.get(), Some(w.preview_width()));
+    }
+
+    #[test]
+    fn styled_syntax_follows_the_current_paragraph_without_editing_source() {
+        let _guard = crate::edit::test_ui();
+        let (_data, mut w) = test_pro();
+        let ed = w.source();
+        let text = "# 제목 💡\r**강조**와 [링크](url)\r\r`# 코드`\r\r```\r# 원문\r```";
+        ed.replace(text);
+        ed.saved();
+        ed.select(2, 2);
+        w.set_view(View::Styled).unwrap();
+        let visible = |s: &str, n: i32| {
+            let pos = text[..text.find(s).unwrap()].encode_utf16().count() as i32;
+            ed.point(pos + n).x > ed.point(pos).x
+        };
+        assert!(visible("**", 2));
+        let mut cfg = w.frame.screen.borrow().settings;
+        cfg.hide_markdown = true;
+        w.preferences(cfg, cfg.pro.theme.dark()).unwrap();
+        assert!(visible("# 제목", 2));
+        assert!(!visible("**", 2));
+        assert!(!visible("](url)", 6));
+        assert!(visible("링크", 2));
+        assert!(visible("# 코드", 2));
+        assert!(visible("# 원문", 2));
+        assert!(ed.find("url", false, false));
+        assert_eq!(ed.selected().unwrap(), "url");
+        w.cursor_changed();
+        assert!(!visible("# 제목", 2));
+        assert!(visible("**", 2));
+        assert!(visible("](url)", 6));
+        assert!(!ed.modified());
+        assert_eq!(ed.text().unwrap(), text);
+        ed.select(10, 10);
+        ed.replace("한");
+        w.content_changed(ed.0);
+        w.edit_command(Cmd::Undo).unwrap();
+        w.content_changed(ed.0);
+        assert_eq!(ed.text().unwrap(), text);
+        w.set_view(View::Write).unwrap();
+        assert!(visible("# 제목", 2));
+        assert!(visible("**", 2));
+    }
+
+    #[test]
+    fn styled_keyboard_navigation_reveals_hidden_delimiters() {
+        let _guard = crate::edit::test_ui();
+        let (_data, mut w) = test_pro();
+        let ed = w.source();
+        let text = "시작\r# 제목\r**강조**\r끝";
+        ed.replace(text);
+        ed.select(0, 0);
+        let mut cfg = w.frame.screen.borrow().settings;
+        cfg.hide_markdown = true;
+        w.preferences(cfg, false).unwrap();
+        w.set_view(View::Styled).unwrap();
+        let down = || {
+            unsafe {
+                SendMessageW(ed.0, WM_KEYDOWN, 40, 1);
+            }
+            w.cursor_changed();
+        };
+        assert_eq!(ed.point(3).x, ed.point(5).x);
+        down();
+        assert!(ed.point(3).x < ed.point(5).x);
+        down();
+        assert_eq!(ed.point(3).x, ed.point(5).x);
+        assert!(ed.point(8).x < ed.point(10).x);
+        assert_eq!(ed.text().unwrap(), text);
+        ed.select(0, -1);
+        w.cursor_changed();
+        ed.replace("바꿈");
+        w.content_changed(ed.0);
+        w.set_view(View::Write).unwrap();
+        w.edit_command(Cmd::Undo).unwrap();
+        w.content_changed(ed.0);
+        assert_eq!(ed.text().unwrap(), text);
+        assert!(ed.point(3).x < ed.point(5).x);
     }
 
     #[test]

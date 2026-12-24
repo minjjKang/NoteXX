@@ -475,7 +475,24 @@ impl App {
                 window.toggle_task(pt)?;
                 self.update_dirty(mode);
             }
-            Event::Cursor => window.status(),
+            Event::Cursor => window.cursor_changed(),
+            Event::ImageMenu(link, pt) => {
+                let dark = window.frame.screen.borrow().dark;
+                let reset = link.offset.is_some() && link.uri.contains("#width=");
+                match dialog::image_menu(hwnd, pt, dark, reset) {
+                    Some(dialog::ImageAction::Copy) => link.copy(hwnd)?,
+                    Some(dialog::ImageAction::OpenFolder) => link.open_folder()?,
+                    Some(dialog::ImageAction::Reset) => {
+                        window.resize_image(&link, None)?;
+                        self.update_dirty(mode);
+                    }
+                    None => (),
+                }
+            }
+            Event::ImageResize(link, width) => {
+                window.resize_image(&link, Some(width))?;
+                self.update_dirty(mode);
+            }
             Event::FieldChanged => {
                 window.frame.screen.borrow_mut().notice.clear();
                 window.frame.status();
@@ -707,6 +724,7 @@ impl App {
             | Cmd::Theme(_)
             | Cmd::Accent(_)
             | Cmd::Wrap
+            | Cmd::HideMarkdown
             | Cmd::Background
             | Cmd::FontFamily
             | Cmd::FontStyle
@@ -931,6 +949,7 @@ impl App {
             }
             Cmd::Automatic => self.prefs.automatic = !self.prefs.automatic,
             Cmd::Wrap => self.prefs.update_view(target, |v| v.wrap = !view.wrap),
+            Cmd::HideMarkdown => self.prefs.hide_markdown = !self.prefs.hide_markdown,
             Cmd::Background => {
                 let enable = !self.prefs.background;
                 self.resident.set_tray(enable);
@@ -1005,7 +1024,7 @@ impl App {
                 _ => (),
             }
         }
-        if key == VK_ESCAPE && f.cancel_drag() {
+        if key == VK_ESCAPE && (f.cancel_image_drag() || f.cancel_drag()) {
             return true;
         }
         let field = f.is_field(msg.hwnd);

@@ -133,6 +133,8 @@ struct Writer {
     offset: usize,
     bullet: Option<String>,
     code: bool,
+    has_text: bool,
+    image_space: i32,
     table_columns: usize,
     cell: usize,
     width: i32,
@@ -143,6 +145,8 @@ impl Writer {
         self.lists.len().min(12) * 320 + self.quote.min(10) * 260
     }
     fn start(&mut self, mut kind: &str) {
+        self.has_text = false;
+        self.image_space = 0;
         if !self.starts.is_empty() {
             self.out.push_str(r"\par ");
         }
@@ -181,6 +185,7 @@ impl Writer {
     }
     fn text(&mut self, text: &str) {
         self.marker();
+        self.has_text |= !text.trim().is_empty();
         escape(&mut self.out, text);
     }
     fn row(&mut self, header: bool) {
@@ -203,7 +208,7 @@ impl Writer {
 
 pub struct Rendered {
     pub has_table: bool,
-    pub has_image: bool,
+    pub images: Vec<(crate::images::Link, usize, crate::images::Picture)>,
     pub rtf: String,
     pub starts: Vec<i32>,
     pub tasks: Vec<(usize, i32, bool)>,
@@ -284,6 +289,8 @@ pub fn render_with_font(
         offset: 0,
         bullet: None,
         code: false,
+        has_text: false,
+        image_space: 0,
         table_columns: 0,
         cell: 0,
         width: width_twips,
@@ -294,8 +301,8 @@ pub fn render_with_font(
         .peekable();
     let mut tasks = Vec::new();
     let (mut byte_task, mut cp_task) = (0, 0);
-    let mut has_image = false;
-    let mut budget = 16 * 1024 * 1024;
+    let mut images = Vec::new();
+    let mut budget = crate::images::BUDGET;
     while let Some((event, range)) = events.next() {
         w.offset = range.start;
         match event {
@@ -351,8 +358,18 @@ pub fn render_with_font(
                 Tag::Image { ref dest_url, .. } if dest_url.starts_with("notexx-image:") => {
                     w.marker();
                     if let Some(pic) = crate::images::picture(dest_url, width_twips, &mut budget) {
-                        has_image = true;
-                        w.out.push_str(&pic);
+                        // Anchor pictures before the following text without
+                        // inserting a selectable object in the Rich Edit story.
+                        if w.has_text || w.starts.is_empty() {
+                            w.start("");
+                        }
+                        w.image_space += pic.th + crate::images::GAP;
+                        write!(w.out, r"\sb{} ", w.image_space + crate::images::GAP).unwrap();
+                        images.push((
+                            crate::images::Link::new(dest_url, &input, range),
+                            w.starts.len() - 1,
+                            pic,
+                        ));
                         for (part, _) in events.by_ref() {
                             if matches!(part, Event::End(TagEnd::Image)) {
                                 break;
@@ -410,7 +427,7 @@ pub fn render_with_font(
                 w.start(r"\cf3\sa150");
                 w.text("──────────────");
             }
-            Event::SoftBreak => w.text(" "),
+            Event::SoftBreak if w.has_text => w.text(" "),
             Event::HardBreak => w.out.push_str(r"\line "),
             Event::TaskListMarker(done) => {
                 cp_task += input[byte_task..range.start].encode_utf16().count() as i32;
@@ -433,8 +450,11 @@ pub fn render_with_font(
             _ => (),
         }
     }
-    // Rich Edit needs a paragraph terminator to retain the final hanging indent.
-    if tasks.last().is_some_and(|t| t.0 + 1 == w.starts.len()) {
+    // Terminate the final paragraph so Rich Edit retains its picture
+    // spacing or hanging indent. Clear spacing on the implicit last line.
+    if w.image_space > 0 {
+        w.out.push_str(r"\par\pard\sb0 ");
+    } else if tasks.last().is_some_and(|t| t.0 + 1 == w.starts.len()) {
         w.out.push_str(r"\par");
     }
     w.out.push('}');
@@ -455,7 +475,7 @@ pub fn render_with_font(
         rtf: w.out,
         tasks,
         starts,
-        has_image,
+        images,
         has_table: w.table_columns != 0,
     }
 }

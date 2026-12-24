@@ -132,6 +132,7 @@ pub struct Settings {
     pub pro: ViewSettings,
     pub background: bool,
     pub automatic: bool,
+    pub hide_markdown: bool,
     pub zoom: i32,
     pub width: i32,
     pub height: i32,
@@ -146,6 +147,7 @@ impl Default for Settings {
             pro: ViewSettings::default(),
             background: true,
             automatic: true,
+            hide_markdown: false,
             zoom: 100,
             width: 1040,
             height: 710,
@@ -197,6 +199,7 @@ impl Settings {
                 |fallback: i32, min, max| value.parse::<i32>().unwrap_or(fallback).clamp(min, max);
             match name.trim() {
                 "automatic" => cfg.automatic = value.parse().unwrap_or(true),
+                "hide_markdown" => cfg.hide_markdown = value == "true",
                 "background" => cfg.background = value.parse().unwrap_or(true),
                 "zoom" => cfg.zoom = number(100, 50, 300),
                 "width" => cfg.width = number(cfg.width, 500, 8192),
@@ -217,9 +220,9 @@ impl Settings {
     }
     fn serialize(self) -> String {
         format!(
-            "{}{}automatic={}\nbackground={}\nzoom={}\nwidth={}\nheight={}\npro_width={}\npro_height={}\n",
+            "{}{}automatic={}\nbackground={}\nhide_markdown={}\nzoom={}\nwidth={}\nheight={}\npro_width={}\npro_height={}\n",
             self.light.serialize(""), self.pro.serialize("pro_"),
-            self.automatic, self.background, self.zoom,
+            self.automatic, self.background, self.hide_markdown, self.zoom,
             self.width,
             self.height,
             self.pro_width,
@@ -242,6 +245,8 @@ mod tests {
             "theme=dark\naccent=custom\ncustom_color=123456\nsize=17\nwrap=false\n",
         );
         assert_eq!(cfg.light, cfg.pro);
+        assert!(!cfg.hide_markdown);
+        cfg.hide_markdown = true;
         cfg.update_view(Some(Mode::Light), |v| v.theme = Theme::Light);
         cfg.update_view(Some(Mode::Pro), |v| {
             v.custom_color = 0x654321;

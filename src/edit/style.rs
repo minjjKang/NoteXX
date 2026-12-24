@@ -1,5 +1,7 @@
 use super::*;
+mod syntax;
 use pulldown_cmark::{Event, Options, Parser, Tag};
+pub use syntax::Syntax;
 use windows::Win32::UI::Controls::RichEdit::{tomResume, tomSuspend, ITextDocument};
 
 // Suspend history only while applying display attributes. Clearing the undo
@@ -22,7 +24,41 @@ impl Drop for Pause {
     }
 }
 impl Edit {
-    pub fn style(self, font: Font, ink: u32, accent: u32, source: Option<&str>) -> io::Result<()> {
+    // Rich Edit expands selections inside hidden text to the entire run.
+    // A search result or an image URL must refer to exactly its source range.
+    pub fn select_exact(self, range: Range) -> bool {
+        self.select(range.start, range.end);
+        let actual = self.selection();
+        if actual == range {
+            return true;
+        }
+        let Some(pause) = Pause::new(self) else {
+            return false;
+        };
+        let saved = self.modified();
+        let mask = self.send(EM_SETEVENTMASK, 0, 0);
+        unsafe {
+            let _ = pause
+                .0
+                .Range(actual.start.min(range.start), actual.end.max(range.end))
+                .and_then(|r| r.GetFont())
+                .and_then(|f| f.SetHidden(0));
+        }
+        self.set_modified(saved);
+        self.send(EM_SETEVENTMASK, 0, mask);
+        self.select(range.start, range.end);
+        self.selection() == range
+    }
+
+    pub fn style(
+        self,
+        font: Font,
+        ink: u32,
+        accent: u32,
+        source: Option<(&str, i32)>,
+        mut syntax: Option<&mut Syntax>,
+        pictures: &mut Pictures,
+    ) -> io::Result<()> {
         let mut base = CharFormat {
             size: size_of::<CharFormat>() as u32,
             mask: CFM_COLOR | CFM_SIZE | CFM_FACE | CFM_BOLD | CFM_ITALIC | 4 | 8,
@@ -38,7 +74,7 @@ impl Edit {
         let saved = self.modified();
         let sel = self.selection();
         let top = self.top_character();
-        let _pause =
+        let pause =
             Pause::new(self).ok_or_else(|| io::Error::other("편집 서식을 적용할 수 없습니다."))?;
         let mask = self.send(EM_SETEVENTMASK, 0, 0);
         let visible = unsafe { IsWindowVisible(self.0) != 0 };
@@ -52,10 +88,19 @@ impl Edit {
         } else {
             set(0, &base);
         }
+        // Clear inherited attributes as well as explicit ones, including
+        // the final empty paragraph after an image is deleted.
+        unsafe {
+            if let Ok(all) = pause.0.Range(0, self.len() + 1) {
+                let _ = all.GetFont().and_then(|f| f.SetHidden(0));
+                let _ = all.GetPara().and_then(|p| p.SetSpaceBefore(0.0));
+            }
+        }
         set(4, &base);
         let mut insertion = base;
-        if let Some(text) = source {
+        if let Some((text, width)) = source {
             let input = text.replace('\r', "\n");
+            let mut images = Pictures::styled(self, width);
             let mut units = vec![0i32; input.len() + 1];
             let mut cp = 0;
             for (i, ch) in input.char_indices() {
@@ -66,6 +111,19 @@ impl Edit {
             let opts =
                 Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
             for (event, r) in Parser::new_ext(&input, opts).into_offset_iter().take(60000) {
+                if let Some(syntax) = syntax.as_deref_mut() {
+                    syntax.record(&event, r.clone(), &input, &units);
+                }
+                if let Event::Start(Tag::Image { dest_url, .. }) = &event {
+                    if dest_url.starts_with("notexx-image:") {
+                        let start = input[..r.start].rfind('\n').map_or(0, |i| i + 1);
+                        images.push(
+                            pictures,
+                            crate::images::Link::new(dest_url, &input, r.clone()),
+                            units[start],
+                        );
+                    }
+                }
                 let mut cf = CharFormat {
                     size: insertion.size,
                     foreground: accent,
@@ -108,6 +166,13 @@ impl Edit {
                     set(1, &cf);
                 }
             }
+            images.reserve(&pause.0);
+            *pictures = images;
+            if let Some(syntax) = syntax {
+                syntax.apply(&pause.0, sel);
+            }
+        } else {
+            *pictures = Pictures::default();
         }
         self.select(sel.start, sel.end);
         if sel.start == sel.end {

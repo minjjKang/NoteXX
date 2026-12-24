@@ -68,6 +68,8 @@ pub enum Event {
     TrayMenu,
     SessionBlocked,
     PreviewClick(POINT),
+    ImageMenu(crate::images::Link, POINT),
+    ImageResize(crate::images::Link, i32),
     DropTab {
         editor: HWND,
         window: HWND,
