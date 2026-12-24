@@ -32,6 +32,7 @@ const MUTEX: *const u16 = w!("Local\\NoteXX.Resident.1.B564B6DF");
 const CLASS: *const u16 = w!("NoteXX.TestResident.1.B564B6DF");
 #[cfg(test)]
 const MUTEX: *const u16 = w!("Local\\NoteXX.TestResident.1.B564B6DF");
+pub const SESSION_TIMER: usize = 902;
 const TRAY: u32 = WM_APP + 11;
 const REQUEST: usize = 0x59424531;
 const MAX_IPC_WORDS: usize = 512 * 1024;
@@ -66,6 +67,11 @@ impl Launch {
             }
         }
         result
+    }
+    /// A taskbar middle-click starts a second copy with no file arguments.
+    /// The broker forwards that request to the existing UI thread.
+    pub fn wants_new_window(&self, visible: bool) -> bool {
+        self.window || (visible && !self.tab && self.files.is_empty())
     }
     fn encode(&self) -> Vec<u16> {
         let mut words = vec![self.window as u16, self.tab as u16];
@@ -270,6 +276,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         TRAY => {
             match lp as u32 {
                 WM_LBUTTONUP => invoke(hwnd, Cmd::Reopen),
+                WM_MBUTTONUP => invoke(hwnd, Cmd::NewWindow),
                 WM_RBUTTONUP | WM_CONTEXTMENU => queue(hwnd, Event::TrayMenu),
                 _ => (),
             }
@@ -285,6 +292,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         }
         WM_ENDSESSION if wp != 0 => {
             PostQuitMessage(0);
+            0
+        }
+        WM_TIMER if wp == SESSION_TIMER => {
+            KillTimer(hwnd, SESSION_TIMER);
+            queue(hwnd, Event::SaveSession);
             0
         }
         WM_TIMER if wp == 901 => {
@@ -326,6 +338,20 @@ pub unsafe fn dropped_files(drop: HDROP) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn relaunch_opens_window_except_for_tray_files_and_explicit_tab() {
+        for (args, visible, expected) in [
+            (vec![], true, true),
+            (vec![], false, false),
+            (vec!["--new-window"], false, true),
+            (vec!["--new-tab"], true, false),
+            (vec!["file.md"], true, false),
+        ] {
+            let request = Launch::arguments(args.into_iter().map(OsString::from));
+            let forwarded = Launch::decode(&request.encode()).unwrap();
+            assert_eq!(forwarded.wants_new_window(visible), expected);
+        }
+    }
     #[test]
     fn second_launch_wakes_the_existing_message_loop() {
         let host = Resident::acquire(&Launch::default()).unwrap().unwrap();

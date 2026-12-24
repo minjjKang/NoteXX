@@ -204,7 +204,7 @@ impl Eol {
 pub struct Format {
     pub encoding: Encoding,
     pub eol: Eol,
-    mixed: Vec<Eol>,
+    pub(crate) mixed: Vec<Eol>,
 }
 
 impl Format {
@@ -281,8 +281,8 @@ impl Format {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Stamp {
-    modified: SystemTime,
-    length: u64,
+    pub(crate) modified: SystemTime,
+    pub(crate) length: u64,
 }
 impl Stamp {
     fn new(meta: &Metadata) -> io::Result<Self> {

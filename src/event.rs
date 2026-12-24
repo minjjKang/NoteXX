@@ -19,6 +19,7 @@ pub enum Event {
     RefreshPreview,
     Resized,
     SaveZoom,
+    SaveSession,
     SystemTheme,
     TaskbarCreated,
     UpdateTick,

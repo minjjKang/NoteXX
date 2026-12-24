@@ -7,8 +7,8 @@ use crate::{
     frame,
     markdown::Mark,
     settings::{Settings, Theme},
-    shell::{Launch, Resident, UNSAVED},
-    window::Window,
+    shell::{self, Launch, Resident, UNSAVED},
+    window::{session, Window},
 };
 use std::{
     io,
@@ -42,6 +42,7 @@ struct App {
     last: HWND,
     prefs: Settings,
     saved: Settings,
+    session_file: PathBuf,
     running: bool,
     checking: Option<crate::update::Check>,
 }
@@ -58,10 +59,44 @@ impl App {
             last: null_mut(),
             prefs,
             saved: prefs,
+            session_file: session::path()?,
             running: true,
             checking: None,
         };
-        if app.resident.tray
+        let mut missing = Vec::new();
+        match session::load(&app.session_file, prefs) {
+            Ok((window, skipped)) => {
+                missing = skipped;
+                if let Some(w) = window {
+                    app.last = w.hwnd();
+                    app.windows.push(w);
+                    if launch.window {
+                        app.show(0);
+                    }
+                }
+            }
+            Err(error) => {
+                // Keep an unreadable snapshot for recovery; never overwrite it.
+                let backup = app.session_file.with_extension(format!(
+                    "unreadable-{}-{}",
+                    std::process::id(),
+                    unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
+                ));
+                if backup.exists() {
+                    return Err(error);
+                }
+                std::fs::rename(&app.session_file, &backup)?;
+                dialog::error(
+                    null_mut(),
+                    format!(
+                        "이전 탭을 복원하지 못했습니다. 복원 파일을 보관했습니다.\n{}\n{error}",
+                        backup.display()
+                    ),
+                );
+            }
+        }
+        if app.windows.is_empty()
+            && app.resident.tray
             && std::env::var_os("NOTEXX_RESTART_HIDDEN").as_deref()
                 == Some(std::ffi::OsStr::new("1"))
             && launch.files.is_empty()
@@ -69,6 +104,22 @@ impl App {
             app.new_window()?;
         } else {
             app.launch(launch)?;
+        }
+        if !missing.is_empty() {
+            let names = missing
+                .iter()
+                .take(8)
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            dialog::message(
+                app.last,
+                &format!(
+                    "저장된 파일 {}개를 다시 열지 못했습니다.\n\n{names}",
+                    missing.len()
+                ),
+                MB_ICONINFORMATION,
+            );
         }
         unsafe {
             SetTimer(app.resident.hwnd, 901, 30000, None);
@@ -120,14 +171,15 @@ impl App {
         Ok(i)
     }
     fn launch(&mut self, launch: Launch) -> io::Result<()> {
-        let new = launch.window || self.windows.is_empty();
+        let visible = self.windows.iter().any(|w| w.frame.visible());
+        let new = self.windows.is_empty() || launch.wants_new_window(visible);
         let i = if new {
             self.new_window()?
         } else {
             self.recent()
         };
         if launch.files.is_empty() {
-            if !new && (launch.tab || self.windows[i].frame.visible()) {
+            if !new && launch.tab {
                 self.windows[i].blank()?;
             }
             self.show(i);
@@ -164,7 +216,31 @@ impl App {
         Ok(())
     }
     fn update_dirty(&self) {
+        if !self.running {
+            return;
+        }
         UNSAVED.set(self.windows.iter().any(Window::dirty));
+        unsafe {
+            if self.windows.len() == 1 {
+                SetTimer(self.resident.hwnd, shell::SESSION_TIMER, 2000, None);
+            } else {
+                KillTimer(self.resident.hwnd, shell::SESSION_TIMER);
+            }
+        }
+    }
+    fn checkpoint(&self, i: usize) -> io::Result<()> {
+        session::checkpoint(&self.session_file, &self.windows[i])?;
+        if self.windows.len() == 1 {
+            UNSAVED.set(false);
+        }
+        Ok(())
+    }
+    fn prepare_exit(&mut self, last: usize) -> io::Result<bool> {
+        if !session::prepare_exit(&self.session_file, &mut self.windows, last)? {
+            return Ok(false);
+        }
+        self.windows[last].remember_size(&mut self.prefs);
+        Ok(true)
     }
     fn persist(&mut self) -> io::Result<()> {
         if self.prefs != self.saved {
@@ -201,6 +277,14 @@ impl App {
                     if !self.resident.tray && !self.windows[self.recent()].frame.visible() {
                         self.show(self.recent());
                     }
+                }
+                Event::SaveSession => {
+                    if self.windows.len() == 1 && self.checkpoint(0).is_err() {
+                        self.windows[0]
+                            .frame
+                            .notice("탭 복원용 사본을 저장하지 못했습니다. 파일로 저장해 주세요.");
+                    }
+                    return Ok(());
                 }
                 Event::SessionBlocked => {
                     if let Some(i) = self.windows.iter().position(Window::dirty) {
@@ -343,12 +427,9 @@ impl App {
                 }
             }
             Cmd::Quit => {
-                for win in &mut self.windows {
-                    if !win.confirm_all()? {
-                        return Ok(());
-                    }
+                if !self.prepare_exit(i)? {
+                    return Ok(());
                 }
-                self.windows[i].remember_size(&mut self.prefs);
                 if let Err(e) = self.persist() {
                     dialog::error(hwnd, e);
                 }
@@ -479,14 +560,13 @@ impl App {
                 .windows
                 .iter()
                 .all(|w| w.empty_session() && !w.frame.visible());
+        let last = self.recent();
         if !silent {
-            self.show(self.recent());
-            if !dialog::confirm(owner,&format!("NoteXX {version} 업데이트를 설치할까요?\n\n열린 창을 닫고 MSI 패키지를 설치한 뒤 다시 시작합니다. 저장하지 않은 변경 사항은 먼저 확인합니다.")){return Ok(())}
-            for w in &mut self.windows {
-                if !w.confirm_all()? {
-                    return Ok(());
-                }
-            }
+            self.show(last);
+            if !dialog::confirm(owner,&format!("NoteXX {version} 업데이트를 설치할까요?\n\n열린 창을 닫고 MSI 패키지를 설치한 뒤 다시 시작합니다. 현재 창의 탭은 다시 열립니다. 다른 창의 변경 사항은 저장 여부를 묻습니다.")){return Ok(())}
+        }
+        if !self.prepare_exit(last)? {
+            return Ok(());
         }
         self.persist()?;
         crate::update::install(version, hash, silent)?;
@@ -498,6 +578,7 @@ impl App {
         if last && self.prefs.background {
             self.resident.set_tray(true);
             if self.resident.tray {
+                self.checkpoint(i)?;
                 let window = &self.windows[i];
                 if window.panel() {
                     window.toggle_panel()?;
@@ -513,16 +594,17 @@ impl App {
                 return Ok(());
             }
         }
-        if !self.windows[i].confirm_all()? {
-            return Ok(());
-        }
         if last {
+            self.checkpoint(i)?;
             self.windows[i].remember_size(&mut self.prefs);
             if let Err(e) = self.persist() {
                 dialog::error(self.windows[i].hwnd(), e);
             }
             self.running = false;
         } else {
+            if !self.windows[i].confirm_all()? {
+                return Ok(());
+            }
             self.windows.remove(i);
             self.show(self.windows.len() - 1);
         }
@@ -637,9 +719,8 @@ impl App {
                 }
                 VK_Q => return send(Cmd::Quit),
                 VK_T => return send(Cmd::New),
-                VK_N if shift => return send(Cmd::NewWindow),
+                VK_N => return send(Cmd::NewWindow),
                 VK_M if shift && !panel && w.count() > 1 => return send(Cmd::Detach),
-                VK_N => return send(Cmd::New),
                 VK_O => return send(Cmd::Open),
                 VK_TAB => return send(Cmd::Cycle(shift)),
                 VK_OEM_COMMA => return send(Cmd::Panel),

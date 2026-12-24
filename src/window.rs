@@ -1,3 +1,4 @@
+pub mod session;
 use crate::{
     alias,
     command::{Cmd, Search, View},
@@ -32,7 +33,7 @@ struct Tab {
     untitled: String,
     stamp: Option<Stamp>,
     format: Format,
-    baseline: Baseline,
+    baseline: Option<Baseline>,
     markdown: bool,
     view: View,
     source_position: std::cell::Cell<i32>,
@@ -62,15 +63,19 @@ impl Baseline {
 impl Tab {
     fn dirty(&self) -> bool {
         (self.path.is_some() && self.stamp.is_none())
-            || self.format.encoding != self.baseline.encoding
-            || self.format.eol_name() != self.baseline.eol
+            || self.baseline.as_ref().is_none_or(|b| {
+                self.format.encoding != b.encoding || self.format.eol_name() != b.eol
+            })
             || self.edit.modified()
     }
     fn check_baseline(&self, history: bool) {
-        if !self.edit.modified() || self.edit.len() != self.baseline.length {
+        let Some(baseline) = &self.baseline else {
+            return;
+        };
+        if !self.edit.modified() || self.edit.len() != baseline.length {
             return;
         }
-        let equal = if let Some(saved) = &self.baseline.text {
+        let equal = if let Some(saved) = &baseline.text {
             self.edit.text().is_ok_and(|text| text == *saved)
         } else if history {
             self.path.as_deref().is_some_and(|path| {
@@ -152,8 +157,13 @@ impl Drop for Window {
 
 impl Window {
     pub fn new(settings: Settings, offset: usize) -> io::Result<Self> {
+        let mut result = Self::empty(settings, offset)?;
+        result.add(None, None, false)?;
+        Ok(result)
+    }
+    fn empty(settings: Settings, offset: usize) -> io::Result<Self> {
         let frame = Frame::new(settings, offset)?;
-        let mut result = Self {
+        Ok(Self {
             frame,
             tabs: Vec::new(),
             active: 0,
@@ -161,9 +171,7 @@ impl Window {
             scroll_map: std::cell::RefCell::default(),
             tasks: Default::default(),
             width_dependent: std::cell::Cell::new(false),
-        };
-        result.add(None, None, false)?;
-        Ok(result)
+        })
     }
     pub fn hwnd(&self) -> HWND {
         self.frame.hwnd
@@ -243,38 +251,12 @@ impl Window {
         data: Option<(Format, String, Stamp)>,
         replace: bool,
     ) -> io::Result<()> {
-        let cfg = self.frame.screen.borrow().settings;
-        let dark = self.frame.screen.borrow().dark;
-        let c = Palette::new(dark);
-        let edit = Edit::create(self.hwnd(), false)?;
-        edit.palette(dark, c.paper, c.ink, Some(cfg.font));
-        edit.wrap(cfg.wrap);
-        edit.spacing();
         let (format, source, stamp) = match data {
             Some((format, s, stamp)) => (format, s, Some(stamp)),
             None => (Format::default(), String::new(), None),
         };
-        if let Err(e) = edit.set_source(&source) {
-            edit.destroy();
-            return Err(e);
-        }
-        edit.zoom(cfg.zoom);
-        edit.listen();
-        let markdown = path.as_deref().is_some_and(document::is_markdown);
-        let untitled = "제목 없음".to_owned();
-        let baseline = Baseline::new(&format, source, edit.len());
-        let tab = Tab {
-            edit,
-            path,
-            untitled,
-            stamp,
-            format,
-            baseline,
-            markdown,
-            view: View::Write,
-            source_position: std::cell::Cell::new(0),
-            read_position: std::cell::Cell::new(0),
-        };
+        let tab = self.make_tab(path, format, source, stamp)?;
+        let edit = tab.edit;
         self.remember_positions();
         if replace {
             let previous = std::mem::replace(&mut self.tabs[self.active], tab);
@@ -290,6 +272,42 @@ impl Window {
             self.frame.focus_body();
         }
         Ok(())
+    }
+    fn make_tab(
+        &self,
+        path: Option<PathBuf>,
+        format: Format,
+        source: String,
+        stamp: Option<Stamp>,
+    ) -> io::Result<Tab> {
+        let cfg = self.frame.screen.borrow().settings;
+        let dark = self.frame.screen.borrow().dark;
+        let c = Palette::new(dark);
+        let edit = Edit::create(self.hwnd(), false)?;
+        edit.palette(dark, c.paper, c.ink, Some(cfg.font));
+        edit.wrap(cfg.wrap);
+        edit.spacing();
+        if let Err(e) = edit.set_source(&source) {
+            edit.destroy();
+            return Err(e);
+        }
+        edit.zoom(cfg.zoom);
+        edit.listen();
+        let markdown = path.as_deref().is_some_and(document::is_markdown);
+        let untitled = "제목 없음".to_owned();
+        let baseline = Baseline::new(&format, source, edit.len());
+        Ok(Tab {
+            edit,
+            path,
+            untitled,
+            stamp,
+            format,
+            baseline: Some(baseline),
+            markdown,
+            view: View::Write,
+            source_position: std::cell::Cell::new(0),
+            read_position: std::cell::Cell::new(0),
+        })
     }
 
     fn title(&self, tab: &TabFace) {
@@ -534,7 +552,7 @@ impl Window {
         tab.stamp = Stamp::of(&path)?;
         tab.markdown = document::is_markdown(&path);
         tab.path = Some(path);
-        tab.baseline = Baseline::new(&tab.format, text, tab.edit.len());
+        tab.baseline = Some(Baseline::new(&tab.format, text, tab.edit.len()));
         tab.edit.saved();
         self.refresh(false)?;
         self.frame.notice("저장했습니다.");

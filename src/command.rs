@@ -101,7 +101,7 @@ impl Cmd {
         use Cmd::*;
         match self {
             New => "새 탭 (Ctrl+T)",
-            NewWindow => "새 창 (Ctrl+Shift+N)",
+            NewWindow => "새 창 (Ctrl+N)",
             CloseTab(_) => "탭 닫기 (Ctrl+W)",
             Show(Menu::Tabs) => "열린 탭 목록",
             Show(Menu::Heading) => "제목 수준",

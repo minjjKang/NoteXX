@@ -275,7 +275,7 @@ pub fn field_context(hwnd: HWND, pt: POINT, field: HWND, dark: bool) {
 pub fn tab(hwnd: HWND, pt: POINT, dark: bool, can_detach: bool) -> Option<Cmd> {
     let mut m = Popup::new();
     m.item("새 탭\tCtrl+T", Cmd::New);
-    m.item("새 창\tCtrl+Shift+N", Cmd::NewWindow);
+    m.item("새 창\tCtrl+N", Cmd::NewWindow);
     if can_detach {
         m.item("탭을 새 창으로 이동\tCtrl+Shift+M", Cmd::Detach);
     }
@@ -319,7 +319,7 @@ pub fn menu(
     match kind {
         Menu::File => {
             m.item("새 탭(&T)\tCtrl+T", Cmd::New);
-            m.item("새 창(&N)\tCtrl+Shift+N", Cmd::NewWindow);
+            m.item("새 창(&N)\tCtrl+N", Cmd::NewWindow);
             if d.tabs.len() > 1 {
                 m.item("탭을 새 창으로 이동(&M)\tCtrl+Shift+M", Cmd::Detach);
             }
