@@ -1103,6 +1103,19 @@ impl App {
                 w.field_tab();
                 true
             }
+            VK_TAB
+                if !ctrl
+                    && !alt
+                    && msg.hwnd == w.source().0
+                    && w.has_document()
+                    && w.view() != View::Preview
+                    && f.columns.borrow().count() == 0 =>
+            {
+                w.source().indent_selection(shift).unwrap_or_else(|error| {
+                    f.notice(error.to_string());
+                    true
+                })
+            }
             _ => false,
         }
     }
@@ -1112,6 +1125,52 @@ impl App {
 mod tests {
     use super::*;
     use crate::{notebook::tests::Scratch, window::tests::init_ui};
+
+    #[test]
+    fn tab_and_shift_tab_indent_multiline_selections_in_both_editors() {
+        let _guard = edit::test_ui();
+        let (data, pro) = crate::window::tests::test_pro();
+        let resident = Resident::acquire(&Launch::default()).unwrap().unwrap();
+        let mut app = App::new(resident, Settings::default(), data.0.join("session.dat"));
+        let light = app.new_window().unwrap();
+        let pro = app.push(pro);
+        for i in [light, pro] {
+            let ed = app.windows[i].source();
+            let tab = |shift: bool| unsafe {
+                let mut saved = [0u8; 256];
+                assert_ne!(GetKeyboardState(saved.as_mut_ptr()), 0);
+                let mut keys = [0u8; 256];
+                keys[VK_SHIFT as usize] = if shift { 0x80 } else { 0 };
+                assert_ne!(SetKeyboardState(keys.as_ptr()), 0);
+                let handled = app.accelerator(&MSG {
+                    hwnd: ed.0,
+                    message: WM_KEYDOWN,
+                    wParam: VK_TAB as usize,
+                    ..Default::default()
+                });
+                assert_ne!(SetKeyboardState(saved.as_ptr()), 0);
+                handled
+            };
+            let source = "가💡\r\r  나";
+            let indented = "\t가💡\r\t\r\t  나";
+            ed.set_source(source).unwrap();
+            assert!(!tab(false));
+            ed.select(0, 3);
+            assert!(!tab(false));
+            ed.select(0, -1);
+            assert!(tab(false));
+            assert_eq!(ed.text().unwrap(), indented);
+            assert_eq!(ed.selected().unwrap(), indented);
+            assert!(tab(true));
+            assert_eq!(ed.selected().unwrap(), source);
+            app.windows[i].edit_command(Cmd::Undo).unwrap();
+            assert_eq!(ed.text().unwrap(), indented);
+            app.windows[i].edit_command(Cmd::Undo).unwrap();
+            assert_eq!(ed.text().unwrap(), source);
+            app.windows[i].edit_command(Cmd::Redo).unwrap();
+            assert_eq!(ed.text().unwrap(), indented);
+        }
+    }
 
     #[test]
     fn reordered_drafts_restore_in_drop_order_and_stale_drags_are_ignored() {

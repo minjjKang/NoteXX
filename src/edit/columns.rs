@@ -85,29 +85,6 @@ impl Edit {
         }
     }
 
-    fn slice(self, start: i32, end: i32) -> Option<Vec<u16>> {
-        const EM_GETTEXTRANGE: u32 = WM_USER + 75;
-        #[repr(C)]
-        struct TextRange {
-            range: Range,
-            buf: *mut u16,
-        }
-        if start < 0 || end < start || end > self.len() {
-            return None;
-        }
-        if start == end {
-            return Some(Vec::new());
-        }
-        let mut buf = vec![0; (end - start) as usize + 1];
-        let mut request = TextRange {
-            range: Range { start, end },
-            buf: buf.as_mut_ptr(),
-        };
-        let got = self.send(EM_GETTEXTRANGE, 0, (&mut request as *mut _) as isize);
-        buf.pop();
-        (got == (end - start) as isize).then_some(buf)
-    }
-
     // Stay inside the display line, including at paragraph breaks, and
     // never split a UTF-16 surrogate pair when moving or deleting.
     fn step(self, cp: i32, left: bool) -> i32 {

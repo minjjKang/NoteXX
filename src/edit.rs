@@ -535,6 +535,28 @@ impl Edit {
         buf.truncate(len as usize);
         Ok(buf)
     }
+    fn slice(self, start: i32, end: i32) -> Option<Vec<u16>> {
+        const EM_GETTEXTRANGE: u32 = WM_USER + 75;
+        #[repr(C)]
+        struct TextRange {
+            range: Range,
+            buf: *mut u16,
+        }
+        if start < 0 || end < start || end > self.len() {
+            return None;
+        }
+        if start == end {
+            return Some(Vec::new());
+        }
+        let mut buf = vec![0; (end - start) as usize + 1];
+        let mut request = TextRange {
+            range: Range { start, end },
+            buf: buf.as_mut_ptr(),
+        };
+        let got = self.send(EM_GETTEXTRANGE, 0, (&mut request as *mut _) as isize);
+        buf.pop();
+        (got == (end - start) as isize).then_some(buf)
+    }
     fn get_text(self, selected: bool) -> io::Result<String> {
         String::from_utf16(&self.units(selected)?)
             .map_err(|_| io::Error::other("올바르지 않은 유니코드 문자입니다."))
@@ -567,22 +589,88 @@ impl Edit {
         pt
     }
     pub fn replace(self, text: &str) {
+        self.replace_units(text.encode_utf16().collect());
+    }
+    fn replace_units(self, mut text: Vec<u16>) {
+        text.push(0);
         self.command(EM_STOPGROUPTYPING);
-        self.send(EM_REPLACESEL, 1, wide(text).as_ptr() as isize);
+        self.send(EM_REPLACESEL, 1, text.as_ptr() as isize);
         self.command(EM_STOPGROUPTYPING);
+    }
+    // Rich Edit's display lines include soft wraps. Find actual paragraphs,
+    // excluding the next one when the selection ends at its first character.
+    fn line_block(self, r: Range, len: i32) -> Range {
+        let last = (r.end - 1).max(r.start);
+        let end_of_line = [13, 0];
+        Range {
+            start: self
+                .match_range(&end_of_line, r.start, 0, true, true)
+                .map_or(0, |v| v.end),
+            end: self
+                .match_range(&end_of_line, last, -1, false, true)
+                .map_or(len, |v| v.start),
+        }
+    }
+    /// Return false to leave ordinary Tab input to Rich Edit.
+    pub fn indent_selection(self, outdent: bool) -> io::Result<bool> {
+        let mut selection = self.selection();
+        // Select All in rich-text mode can include the implicit final paragraph.
+        let len = self.len();
+        selection.end = selection.end.min(len);
+        if selection.start >= selection.end
+            || self
+                .match_range(&[13, 0], selection.start, selection.end, false, true)
+                .is_none()
+        {
+            return Ok(false);
+        }
+        let block = self.line_block(selection, len);
+        let end = block.end.max(selection.end);
+        let input = self
+            .slice(block.start, end)
+            .ok_or_else(|| io::Error::other("선택한 줄을 읽지 못했습니다."))?;
+        let mut output = Vec::with_capacity(input.len());
+        for line in input.split_inclusive(|&unit| unit == 13) {
+            let pos = block.start + output.len() as i32;
+            if outdent {
+                let remove = if line[0] == 9 {
+                    1
+                } else {
+                    line.iter().take(4).take_while(|&&u| u == 32).count()
+                };
+                if pos == block.start {
+                    selection.start = (selection.start - remove as i32).max(pos);
+                }
+                selection.end = (selection.end - remove as i32).max(pos);
+                output.extend_from_slice(&line[remove..]);
+            } else {
+                if pos == block.start && selection.start > pos {
+                    selection.start += 1;
+                }
+                selection.end += 1;
+                output.push(9);
+                output.extend_from_slice(line);
+            }
+        }
+        if output.len() == input.len() {
+            return Ok(true);
+        }
+        if (len - (end - block.start)) as usize + output.len() > MAX_BYTES {
+            return Err(io::Error::other(
+                "들여쓰기 결과가 문서 크기 한도를 초과합니다.",
+            ));
+        }
+        self.select(block.start, end);
+        self.replace_units(output);
+        self.select(selection.start, selection.end);
+        self.command(EM_SCROLLCARET);
+        Ok(true)
     }
     pub fn format(self, mark: Mark) -> io::Result<()> {
         let mut r = self.selection();
         let len = self.len();
         if mark.block() {
-            let last = (r.end - 1).max(r.start);
-            let end_of_line = [13, 0];
-            r.start = self
-                .match_range(&end_of_line, r.start, 0, true, true)
-                .map_or(0, |v| v.end);
-            r.end = self
-                .match_range(&end_of_line, last, -1, false, true)
-                .map_or(len, |v| v.start);
+            r = self.line_block(r, len);
         } else {
             let marker = match mark {
                 Mark::Bold => "**",
@@ -777,6 +865,39 @@ mod tests {
             assert_eq!(ed.text().unwrap(), s);
         });
     }
+    #[test]
+    fn indent_preserves_partial_selection_and_excludes_the_next_line() {
+        hidden_control(false, |ed| {
+            let text = "위\r가💡나\r둘\r아래";
+            ed.set_source(text).unwrap();
+            ed.select(3, 9);
+            assert_eq!(ed.selected().unwrap(), "💡나\r둘\r");
+            assert!(ed.indent_selection(false).unwrap());
+            assert_eq!(ed.text().unwrap(), "위\r\t가💡나\r\t둘\r아래");
+            assert_eq!(ed.selected().unwrap(), "💡나\r\t둘\r");
+            assert!(ed.indent_selection(true).unwrap());
+            assert_eq!(ed.text().unwrap(), text);
+            assert_eq!(ed.selection(), Range { start: 3, end: 9 });
+        });
+    }
+
+    #[test]
+    fn outdent_removes_one_level_and_skips_unindented_lines() {
+        hidden_control(false, |ed| {
+            ed.set_source("  하나\r\t둘\r셋\r      넷\r").unwrap();
+            ed.select(1, ed.len());
+            assert!(ed.indent_selection(true).unwrap());
+            assert_eq!(ed.selected().unwrap(), "하나\r둘\r셋\r  넷\r");
+            assert!(ed.indent_selection(true).unwrap());
+            assert_eq!(ed.selected().unwrap(), "하나\r둘\r셋\r넷\r");
+            ed.saved();
+            assert!(ed.indent_selection(true).unwrap());
+            assert!(!ed.modified());
+            ed.command(EM_UNDO);
+            assert_eq!(ed.text().unwrap(), "하나\r둘\r셋\r  넷\r");
+        });
+    }
+
     #[test]
     fn trailing_blank_line_and_toggle_markers() {
         hidden_control(false, |ed| {
