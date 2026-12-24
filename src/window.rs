@@ -711,7 +711,11 @@ impl Window {
         Ok(true)
     }
 
-    fn write_document(&mut self, path: PathBuf, stamp: Option<Stamp>) -> io::Result<()> {
+    fn write_document(
+        &mut self,
+        path: PathBuf,
+        stamp: Option<Stamp>,
+    ) -> io::Result<std::fs::Metadata> {
         let tab = &self.tabs[self.active];
         let text = tab.edit.text()?;
         let bytes = tab.format.serialize(&text)?;
@@ -721,15 +725,19 @@ impl Window {
             path.clone()
         };
         document::store(&actual, &bytes, stamp)?;
-        let written = Stamp::of(&path)?.ok_or_else(|| {
-            io::Error::other("저장한 파일을 찾을 수 없습니다. 파일 경로를 확인해 주세요.")
+        let metadata = std::fs::metadata(&path).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                io::Error::other("저장한 파일을 찾을 수 없습니다. 파일 경로를 확인해 주세요.")
+            } else {
+                e
+            }
         })?;
         let tab = &mut self.tabs[self.active];
-        tab.stamp = Some(written);
+        tab.stamp = Some(Stamp::new(&metadata)?);
         tab.path = Some(path);
         tab.baseline = Some(Baseline::new(&tab.format, text, tab.edit.len()));
         tab.edit.saved();
-        Ok(())
+        Ok(metadata)
     }
 
     fn ensure_preview(&self) -> io::Result<()> {

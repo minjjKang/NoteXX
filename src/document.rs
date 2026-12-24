@@ -285,7 +285,7 @@ pub struct Stamp {
     pub(crate) length: u64,
 }
 impl Stamp {
-    fn new(meta: &Metadata) -> io::Result<Self> {
+    pub(crate) fn new(meta: &Metadata) -> io::Result<Self> {
         Ok(Self {
             modified: meta.modified()?,
             length: meta.len(),

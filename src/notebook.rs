@@ -441,21 +441,19 @@ impl Library {
         }
         Ok(path)
     }
-    pub fn update_date(&mut self, title: Option<String>) -> io::Result<()> {
+    pub fn update_date(&mut self, title: Option<String>, metadata: &fs::Metadata) {
         if let Some(index) = self.selected.note {
-            let modified = fs::metadata(self.current())?.last_write_time();
             let n = &mut self.books[self.selected.book].notes[index];
             if n.automatic {
                 if let Some(title) = title {
                     n.title = title;
                 }
             }
-            n.modified = modified;
+            n.modified = metadata.last_write_time();
             if let Some(body) = n.body.take() {
                 self.cached_bytes -= body.len();
             }
         }
-        Ok(())
     }
 
     pub fn create_book(&self, name: &str) -> io::Result<PathBuf> {

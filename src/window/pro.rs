@@ -72,6 +72,7 @@ impl Window {
         }
         self.tabs.push(tab);
         self.tasks.borrow_mut().clear();
+        self.frame.note_save.reset();
         self.frame.note_changed(false);
         self.frame.screen.borrow_mut().search = Search::Closed;
         self.sync_library(books, notes);
@@ -262,11 +263,15 @@ impl Window {
     }
 
     pub fn filter_changed(&mut self) {
+        self.refresh_filter(self.dirty());
+    }
+
+    fn refresh_filter(&mut self, use_editor: bool) {
         let Some(sidebar) = &self.frame.sidebar else {
             return;
         };
         let query = field_text(sidebar.filter);
-        let draft = if self.dirty() && !query.is_empty() {
+        let draft = if use_editor && !query.is_empty() {
             self.source().text().ok()
         } else {
             None
@@ -422,7 +427,8 @@ impl Window {
         if self.flush_note(false).is_err() {
             self.frame.notice("자동 저장 실패 · Ctrl+S로 확인하세요.");
         } else if self.library.as_ref().unwrap().filtering {
-            self.filter_changed();
+            // The search cache was invalidated. Avoid reopening the file we just wrote.
+            self.refresh_filter(true);
         }
     }
 
@@ -434,7 +440,8 @@ impl Window {
             return Ok(true);
         }
         let outcome = self.write_note(interactive);
-        let saved = matches!(outcome, Ok(true));
+        self.frame.note_save.attempted();
+        let saved = matches!(outcome, Ok(Some(_)));
         {
             let mut d = self.frame.screen.borrow_mut();
             let view = d.pro.as_mut().unwrap();
@@ -442,7 +449,7 @@ impl Window {
             view.dirty = !saved;
         }
         self.frame.note_changed(false);
-        if saved {
+        if let Ok(Some(metadata)) = &outcome {
             self.preview_title();
             self.title(&self.tabs[0].face());
             let lib = self.library.as_mut().unwrap();
@@ -456,7 +463,8 @@ impl Window {
                 .unwrap()
                 .note
                 .clone();
-            if lib.update_date(title).is_ok() && !lib.filtering {
+            lib.update_date(title, metadata);
+            if !lib.filtering {
                 let mut d = self.frame.screen.borrow_mut();
                 let view = d.pro.as_mut().unwrap();
                 if let (Some(i), Some(note)) = (view.current, lib.note_at(lib.selected)) {
@@ -468,10 +476,10 @@ impl Window {
                 }
             }
         }
-        outcome
+        outcome.map(|written| written.is_some())
     }
 
-    fn write_note(&mut self, interactive: bool) -> io::Result<bool> {
+    fn write_note(&mut self, interactive: bool) -> io::Result<Option<std::fs::Metadata>> {
         let lib = self.library.as_ref().unwrap();
         let path = self.tabs[0]
             .path
@@ -489,7 +497,7 @@ impl Window {
             }
             let text = format!("다른 곳에서 노트를 변경하거나 삭제했습니다.\n\n{}\n\n현재 내용으로 저장할까요?\n‘취소’를 누르면 편집 내용을 유지합니다. Ctrl+Shift+S로 사본을 내보내거나 F5로 다시 읽을 수 있습니다.",path.display());
             if !dialog::confirm(self.hwnd(), "노트 변경 확인", &text, "덮어쓰기") {
-                return Ok(false);
+                return Ok(None);
             }
         }
         let pos = if stamp.is_some() {
@@ -501,8 +509,7 @@ impl Window {
             }
         };
         lib.validate(pos)?;
-        self.write_document(path.to_owned(), stamp)?;
-        Ok(true)
+        self.write_document(path.to_owned(), stamp).map(Some)
     }
 
     pub(super) fn save_pro(&mut self, export: bool) -> io::Result<bool> {

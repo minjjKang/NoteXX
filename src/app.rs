@@ -48,6 +48,7 @@ struct App {
     last: HWND,
     last_light: HWND,
     light_checkpointed: bool,
+    session_save: event::SaveThrottle,
     prefs: Settings,
     saved: Settings,
     session_file: PathBuf,
@@ -63,6 +64,7 @@ impl App {
             last: null_mut(),
             last_light: null_mut(),
             light_checkpointed: false,
+            session_save: Default::default(),
             prefs,
             saved: prefs,
             session_file,
@@ -309,7 +311,12 @@ impl App {
             self.light_checkpointed = false;
             unsafe {
                 if self.sole_light().is_some() {
-                    SetTimer(self.resident.hwnd, shell::SESSION_TIMER, 2000, None);
+                    SetTimer(
+                        self.resident.hwnd,
+                        shell::SESSION_TIMER,
+                        self.session_save.delay_ms(2000),
+                        None,
+                    );
                 } else {
                     KillTimer(self.resident.hwnd, shell::SESSION_TIMER);
                 }
@@ -383,11 +390,14 @@ impl App {
                     }
                 }
                 Event::SaveSession => {
-                    if let Some(i) = self.sole_light() {
+                    if let Some(i) = self.sole_light().filter(|_| !self.light_checkpointed) {
                         if self.checkpoint(i).is_err() {
                             self.windows[i].frame.notice(
                                 "탭 복원용 사본을 저장하지 못했습니다. 파일로 저장해 주세요.",
                             );
+                        }
+                        if !self.windows[i].empty_session() {
+                            self.session_save.attempted();
                         }
                     }
                     return Ok(());
@@ -490,8 +500,16 @@ impl App {
                 }
             }
             Event::Command(cmd) => {
+                let closing_sole_light =
+                    matches!(cmd, Cmd::Close | Cmd::CloseTab(_) | Cmd::CloseWindow)
+                        && self.sole_light() == Some(i);
                 self.command(i, cmd)?;
-                if !matches!(cmd, Cmd::OpenPro | Cmd::CopyToPro | Cmd::NewWindow) {
+                // Closing to the tray already committed the snapshot synchronously.
+                let hidden = closing_sole_light
+                    && self
+                        .index(hwnd)
+                        .is_some_and(|j| !self.windows[j].frame.visible());
+                if mode == Mode::Pro || (cmd.changes_light_session() && !hidden) {
                     self.update_dirty(mode);
                 }
             }
@@ -1182,6 +1200,32 @@ mod tests {
             app.windows[i].edit_command(Cmd::Redo).unwrap();
             assert_eq!(ed.text().unwrap(), indented);
         }
+    }
+
+    #[test]
+    fn read_only_commands_do_not_invalidate_recovery() {
+        let _guard = edit::test_ui();
+        init_ui();
+        let data = Scratch::new();
+        let path = data.0.join("session.dat");
+        let resident = Resident::acquire(&Launch::default()).unwrap().unwrap();
+        let mut app = App::new(resident, Settings::default(), path.clone());
+        let i = app.new_window().unwrap();
+        let hwnd = app.windows[i].hwnd();
+        let ed = app.windows[i].source();
+        ed.replace("복원할 글");
+        app.process(hwnd, Event::Content(ed.0)).unwrap();
+        app.process(app.resident.hwnd, Event::SaveSession).unwrap();
+        let snapshot = std::fs::read(&path).unwrap();
+        app.process(hwnd, Event::Command(Cmd::SelectAll)).unwrap();
+        assert!(app.light_checkpointed);
+        assert!(!UNSAVED.get());
+        app.process(app.resident.hwnd, Event::SaveSession).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), snapshot);
+        ed.replace("변경");
+        app.process(hwnd, Event::Content(ed.0)).unwrap();
+        assert!(!app.light_checkpointed);
+        assert!(UNSAVED.get());
     }
 
     #[test]

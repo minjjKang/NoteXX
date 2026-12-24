@@ -129,6 +129,34 @@ pub enum Cmd {
 }
 
 impl Cmd {
+    // Cursor and viewport changes are captured with the next edit or on exit.
+    pub fn changes_light_session(self) -> bool {
+        use Cmd::*;
+        matches!(
+            self,
+            New | Detach
+                | Open
+                | Save
+                | SaveAs
+                | Close
+                | CloseWindow
+                | Quit
+                | Tab(_)
+                | CloseTab(_)
+                | Cycle(_)
+                | MoveTab(_, _)
+                | Encoding(_)
+                | Eol(_)
+                | ReplaceOne
+                | ReplaceAll
+                | Undo
+                | Redo
+                | Cut
+                | Paste
+                | Delete
+        )
+    }
+
     pub fn divider(self) -> bool {
         matches!(
             self,

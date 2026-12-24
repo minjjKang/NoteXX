@@ -120,6 +120,7 @@ pub struct Frame {
     pub columns: RefCell<edit::Columns>,
     editor_host: Cell<HWND>,
     pub composing: Cell<HWND>,
+    pub note_save: crate::event::SaveThrottle,
     pub preview: Cell<HWND>,
     pub wheel: Cell<i32>,
     overlay: HWND,
@@ -273,6 +274,7 @@ impl Frame {
                 editor: Cell::new(null_mut()),
                 editor_host: Cell::new(null_mut()),
                 composing: Cell::new(null_mut()),
+                note_save: Default::default(),
                 preview: Cell::new(null_mut()),
                 wheel: Cell::new(0),
                 columns: RefCell::default(),
@@ -398,7 +400,7 @@ impl Frame {
         self.status();
         unsafe {
             if dirty {
-                SetTimer(self.hwnd, NOTE_TIMER, 850, None);
+                SetTimer(self.hwnd, NOTE_TIMER, self.note_save.delay_ms(850), None);
             } else {
                 KillTimer(self.hwnd, NOTE_TIMER);
             }
