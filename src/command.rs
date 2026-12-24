@@ -67,6 +67,25 @@ pub enum LibraryCmd {
     Sidebar,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsPage {
+    #[default]
+    General,
+    View,
+    Info,
+    Fonts,
+}
+impl SettingsPage {
+    pub const NAV: [Self; 3] = [Self::General, Self::View, Self::Info];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "일반",
+            Self::View => "보기",
+            Self::Info => "정보",
+            Self::Fonts => "글꼴",
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmd {
     New,
@@ -93,7 +112,7 @@ pub enum Cmd {
     Back,
     Theme(Theme),
     Accent(crate::accent::Accent),
-    FontPage,
+    Settings(SettingsPage),
     FontFamily,
     FontSize,
     FontStyle,
@@ -262,7 +281,7 @@ impl Cmd {
             Show(Menu::Encoding) => "파일 인코딩",
             Panel => "설정 (Ctrl+,)",
             Back => "뒤로 (Esc)",
-            FontPage => "편집기 글꼴 설정",
+            Settings(page) => page.label(),
             FontFamily => "설치된 글꼴",
             FontSize => "글꼴 크기",
             FontStyle => "글꼴 스타일",

@@ -2,7 +2,7 @@ mod pro;
 pub mod session;
 use crate::{
     alias,
-    command::{Cmd, Mode, Search, View},
+    command::{Cmd, Mode, Search, SettingsPage, View},
     dialog,
     document::{self, wide, Format, Stamp},
     edit::{Edit, TextIndex, EM_REDO},
@@ -406,7 +406,7 @@ impl Window {
                 self.active
             };
             if !screen.settings_open {
-                screen.font_page = false;
+                screen.page = SettingsPage::General;
             }
             screen.view = tab.view;
             screen.eol = tab.format.eol_name();
@@ -618,7 +618,7 @@ impl Window {
             } else {
                 let mut d = self.frame.screen.borrow_mut();
                 d.settings_open = false;
-                d.font_page = false;
+                d.page = SettingsPage::General;
                 d.tabs.pop();
                 drop(d);
                 self.frame.reflow();
@@ -1037,8 +1037,8 @@ impl Window {
         self.status();
         Ok(())
     }
-    fn show_font_page(&self, show: bool) {
-        self.frame.screen.borrow_mut().font_page = show;
+    fn show_settings_page(&self, page: SettingsPage) {
+        self.frame.screen.borrow_mut().page = page;
         self.frame.focus_body();
         self.frame.reflow();
     }
@@ -1237,8 +1237,10 @@ impl Window {
                 self.save(cmd == Cmd::SaveAs)?;
             }
             Cmd::View(view) => self.set_view(view)?,
-            Cmd::FontPage if self.panel() => self.show_font_page(true),
-            Cmd::Back if self.frame.screen.borrow().font_page => self.show_font_page(false),
+            Cmd::Settings(page) if self.panel() => self.show_settings_page(page),
+            Cmd::Back if self.frame.screen.borrow().page == SettingsPage::Fonts => {
+                self.show_settings_page(SettingsPage::View)
+            }
             Cmd::Panel if self.panel() => (),
             Cmd::Panel | Cmd::Back => self.toggle_panel()?,
             Cmd::Tab(i) => self.select(i)?,
@@ -1378,6 +1380,22 @@ pub(crate) mod tests {
         assert_eq!(w.source().text().unwrap(), "남길 내용");
     }
 
+    #[test]
+    fn settings_navigation_returns_from_fonts_to_view() {
+        let _guard = crate::edit::test_ui();
+        let mut w = test_window();
+        w.toggle_panel().unwrap();
+        assert_eq!(w.frame.screen.borrow().page, SettingsPage::General);
+        for page in [SettingsPage::Info, SettingsPage::View, SettingsPage::Fonts] {
+            w.edit_command(Cmd::Settings(page)).unwrap();
+            assert_eq!(w.frame.screen.borrow().page, page);
+        }
+        w.edit_command(Cmd::Back).unwrap();
+        assert!(w.panel());
+        assert_eq!(w.frame.screen.borrow().page, SettingsPage::View);
+        w.edit_command(Cmd::Back).unwrap();
+        assert!(!w.panel());
+    }
     #[test]
     fn settings_tab_and_plain_title() {
         let _guard = crate::edit::test_ui();

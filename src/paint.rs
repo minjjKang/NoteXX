@@ -1,7 +1,8 @@
 mod library;
+mod switches;
 use crate::{
     accent::Accent,
-    command::{Cmd, Menu, Search, View},
+    command::{Cmd, Menu, Search, SettingsPage, View},
     document::wide,
     layout::{Display, Layout, Rect, Scale, TabTarget},
     markdown::Mark,
@@ -23,6 +24,7 @@ pub struct Palette {
     pub dim: u32,
     pub field: u32,
     title: u32,
+    settings: u32,
     pub base: u32,
     pub hover: u32,
     pub pressed: u32,
@@ -43,6 +45,7 @@ impl Palette {
                 dim: rgb(0xb6bec6),
                 field: rgb(0x37393c),
                 title: rgb(0x191b1f),
+                settings: rgb(0x202124),
                 base: rgb(0x292b2f),
                 hover: rgb(0x393d41),
                 pressed: rgb(0x43494f),
@@ -60,6 +63,7 @@ impl Palette {
                 dim: rgb(0x545c64),
                 field: rgb(0xffffff),
                 title: rgb(0xe8edf2),
+                settings: rgb(0xf4f5f7),
                 base: rgb(0xf9fafb),
                 hover: rgb(0xeceff2),
                 pressed: rgb(0xdde4e9),
@@ -372,7 +376,7 @@ impl Canvas<'_> {
     fn scene(&self, top: i32, bottom: i32, border: i32) {
         let ui = self.ui;
         let (l, d, f, c, p) = (ui.layout, ui.display, ui.fonts, self.colors, |i| self.px(i));
-        self.rect(l.area, if d.panel { c.title } else { c.paper });
+        self.rect(l.area, if d.panel { c.settings } else { c.paper });
         if top < l.title.bottom() {
             self.rect(l.title, c.title);
             if d.pro.is_some() {
@@ -490,165 +494,150 @@ impl Canvas<'_> {
         let Some(back) = l.button(Cmd::Back) else {
             return;
         };
+        let first = l.cards[0];
+        let nav = l.button(Cmd::Settings(SettingsPage::General)).unwrap();
+        if nav.w > p(50) {
+            self.text(
+                Rect::new(back.right() + p(6), back.y, nav.w - back.w - p(6), back.h),
+                "설정",
+                f.bold,
+                c.ink,
+                DT_LEFT,
+            );
+        }
         self.text(
-            Rect::new(back.right() + p(10), back.y, p(160), back.h),
-            if d.font_page { "글꼴" } else { "설정" },
+            Rect::new(first.x, back.y, first.w - p(120), back.h),
+            d.page.label(),
             f.title,
             c.ink,
             DT_LEFT,
         );
-        if d.font_page {
+        if d.page == SettingsPage::Fonts {
             self.font_settings();
             return;
         }
-        self.text(
-            Rect::new(back.x + p(190), back.y, l.cards[0].w - p(195), back.h),
-            concat!("NoteXX   ", env!("CARGO_PKG_VERSION")),
-            f.small,
-            c.dim,
-            DT_RIGHT,
-        );
-        let groups = [
-            ("\u{e790}", "앱 테마", "모든 창에 적용됩니다."),
-            ("\u{e771}", "포인트 색상", "배경에 맞춰 밝기를 조절합니다."),
-            ("\u{e8d2}", "글꼴", "편집기의 글꼴과 크기를 변경합니다."),
-            (
-                "\u{e8e4}",
-                "자동 줄 바꿈",
-                "긴 줄을 창 너비에 맞춰 표시합니다.",
-            ),
-            (
-                "\u{e916}",
-                "백그라운드에서 실행",
-                "마지막 창을 닫아도 알림 영역에서 대기합니다.",
-            ),
-            (
-                "\u{e756}",
-                "Win + R에서 notexx 연결",
-                if d.notexx_alias {
-                    "현재 실행 중인 NoteXX에 연결되어 있습니다."
-                } else {
-                    "설치판과 포터블 모두 현재 경로에 연결할 수 있습니다."
-                },
-            ),
-            (
-                "\u{e70f}",
-                "Win + R에서 notepad 연결",
-                if d.legacy_alias {
-                    "기존 연결을 NoteXX로 옮기려면 이 옵션을 켜세요."
-                } else {
-                    "Windows 메모장이 열리면 notexx 연결을 사용하세요."
-                },
-            ),
-            (
-                "\u{e895}",
-                "자동 업데이트",
-                "GitHub에서 새 버전을 확인합니다.",
-            ),
-        ];
-        for (i, &r) in l.cards.iter().enumerate() {
-            let (glyph, title, hint) = groups[i];
-            self.round(r, 8, c.line);
-            let hot = ui.hover
-                == Some(
-                    [
-                        Cmd::Back,
-                        Cmd::Back,
-                        Cmd::FontPage,
-                        Cmd::Wrap,
-                        Cmd::Background,
-                        Cmd::NoteXXAlias,
-                        Cmd::Alias,
-                        Cmd::Automatic,
-                    ][i],
-                )
-                && i >= 2;
-            self.round(r.inset(1, 1), 8, if hot { c.hover } else { c.base });
+        for (&cmd, &r) in d.page.rows().iter().zip(&l.cards) {
+            let (glyph, title, hint) = match cmd {
+                Cmd::Theme(_) => ("\u{e790}", "앱 테마", "모든 창에 적용됩니다."),
+                Cmd::Accent(_) => ("\u{e771}", "포인트 색상", "배경에 맞춰 밝기를 조절합니다."),
+                Cmd::Settings(_) => ("\u{e8d2}", "글꼴", "편집기의 글꼴과 크기를 변경합니다."),
+                Cmd::Wrap => (
+                    "\u{e8e4}",
+                    "자동 줄 바꿈",
+                    "긴 줄을 창 너비에 맞춰 표시합니다.",
+                ),
+                Cmd::Background => (
+                    "\u{e916}",
+                    "백그라운드에서 실행",
+                    "마지막 창을 닫아도 알림 영역에서 대기합니다.",
+                ),
+                Cmd::NoteXXAlias => (
+                    "\u{e756}",
+                    "Win + R에서 notexx 연결",
+                    if d.notexx_alias {
+                        "현재 실행 중인 NoteXX에 연결되어 있습니다."
+                    } else {
+                        "현재 경로의 NoteXX를 실행합니다."
+                    },
+                ),
+                Cmd::Alias => (
+                    "\u{e70f}",
+                    "Win + R에서 notepad 연결",
+                    if d.legacy_alias {
+                        "기존 연결을 NoteXX로 옮기려면 이 옵션을 켜세요."
+                    } else {
+                        "Windows 메모장 대신 NoteXX를 실행합니다."
+                    },
+                ),
+                Cmd::Automatic => (
+                    "\u{e895}",
+                    "자동 업데이트",
+                    "GitHub에서 새 버전을 확인합니다.",
+                ),
+                Cmd::CheckUpdate => (
+                    "\u{e946}",
+                    "NoteXX",
+                    concat!("버전 ", env!("CARGO_PKG_VERSION")),
+                ),
+                _ => unreachable!(),
+            };
+            let action = matches!(cmd, Cmd::Settings(_)) || d.switch(cmd).is_some();
+            let hot = action && (ui.hover == Some(cmd) || ui.focus == Some(cmd));
+            let bg = if action && ui.pressed == Some(cmd) {
+                c.pressed
+            } else if hot {
+                c.hover
+            } else if d.dark {
+                c.base
+            } else {
+                c.paper
+            };
+            self.round(r, 5, c.line);
+            self.round(r.inset(1, 1), 4, bg);
             self.center(
-                Rect::new(r.x + p(6), r.y, p(48), r.h),
+                Rect::new(r.x + p(4), r.y, p(48), r.h),
                 glyph,
                 f.large,
                 c.ink,
             );
-            let offset = match i {
-                0 | 1 => 273,
-                2 => 245,
-                7 => 200,
-                _ => 86,
+            let right = match cmd {
+                Cmd::Theme(_) | Cmd::Accent(_) => {
+                    let a = l.button(cmd).unwrap();
+                    self.round(
+                        Rect::new(a.x - p(3), a.y - p(3), 3 * a.w + p(6), a.h + p(6)),
+                        7,
+                        c.switch,
+                    );
+                    a.x - p(14)
+                }
+                Cmd::Settings(_) => {
+                    let font = d.settings.font;
+                    let label = format!("{}  ·  {} pt", font.name(), font.size);
+                    let width = p(192).min(r.w / 2);
+                    self.text(
+                        Rect::new(r.right() - p(46) - width, r.y, width, r.h),
+                        &label,
+                        f.text,
+                        c.dim,
+                        DT_RIGHT,
+                    );
+                    self.center(
+                        Rect::new(r.right() - p(40), r.y, p(26), r.h),
+                        "\u{e76c}",
+                        f.caption,
+                        c.dim,
+                    );
+                    r.right() - p(56) - width
+                }
+                Cmd::CheckUpdate => l.button(cmd).unwrap().x - p(14),
+                _ => {
+                    let on = d.switch(cmd).unwrap();
+                    let pos = d
+                        .motion
+                        .filter(|m| m.cmd == cmd)
+                        .map_or(u8::from(on) as f32, |m| m.position(on));
+                    let toggle = Rect::new(r.right() - p(58), r.mid_y() - p(10), p(40), p(20));
+                    self.switch(toggle, pos, hot, bg);
+                    toggle.x - p(16)
+                }
             };
-            let area = Rect::new(r.x + p(56), r.y, r.w - p(56 + offset), r.h);
-            let multi = area.w > p(200) && r.h >= p(51);
-            let field = Rect::new(
-                area.x,
-                area.y,
-                area.w,
-                if multi { area.h - p(19) } else { area.h },
+            let x = r.x + p(52);
+            let multi = right - x >= p(200) && r.h >= p(50) || cmd == Cmd::CheckUpdate;
+            self.text(
+                Rect::new(x, r.y, right - x, r.h - if multi { p(19) } else { 0 }),
+                title,
+                f.text,
+                c.ink,
+                DT_LEFT,
             );
-            self.text(field, title, f.medium, c.ink, DT_LEFT);
             if multi {
                 self.text(
-                    Rect::new(area.x, area.y + p(23), area.w, area.h - p(23)),
+                    Rect::new(x, r.y + p(22), right - x, r.h - p(22)),
                     hint,
                     f.small,
                     c.dim,
                     DT_LEFT,
                 );
-            }
-            if i < 2 {
-                let first = if i == 0 {
-                    Cmd::Theme(Theme::System)
-                } else {
-                    Cmd::Accent(Accent::System)
-                };
-                let a = l.button(first).unwrap();
-                self.round(
-                    Rect::new(a.x - p(3), a.y - p(3), 3 * a.w + p(6), a.h + p(6)),
-                    7,
-                    c.switch,
-                );
-            } else if i == 2 {
-                let font = d.settings.font;
-                let label = format!("{}  ·  {} pt", font.name(), font.size);
-                self.text(
-                    Rect::new(r.right() - p(241), r.y, p(192), r.h),
-                    &label,
-                    f.text,
-                    c.dim,
-                    DT_RIGHT,
-                );
-                self.center(
-                    Rect::new(r.right() - p(40), r.y, p(26), r.h),
-                    "\u{e76c}",
-                    f.caption,
-                    c.dim,
-                );
-            } else {
-                let on = [
-                    false,
-                    false,
-                    false,
-                    d.settings.wrap,
-                    d.settings.background,
-                    d.notexx_alias,
-                    d.alias,
-                    d.settings.automatic,
-                ][i];
-                let toggle = Rect::new(r.right() - p(60), r.mid_y() - p(10), p(40), p(20));
-                self.round(toggle, 10, if on { c.accent } else { c.muted });
-                if !on {
-                    self.round(toggle.inset(1, 1), 10, c.base);
-                }
-                let dot = Rect::new(
-                    if on {
-                        toggle.right() - p(16)
-                    } else {
-                        toggle.x + p(4)
-                    },
-                    toggle.mid_y() - p(6),
-                    p(12),
-                    p(12),
-                );
-                self.round(dot, 6, if on { c.paper } else { c.dim });
             }
         }
     }
@@ -658,8 +647,12 @@ impl Canvas<'_> {
         let (l, f, c, p) = (ui.layout, ui.fonts, self.colors, |i| self.px(i));
         let font = ui.display.settings.font;
         for &card in &l.cards {
-            self.round(card, 8, c.line);
-            self.round(card.inset(1, 1), 8, c.base);
+            self.round(card, 5, c.line);
+            self.round(
+                card.inset(1, 1),
+                4,
+                if ui.display.dark { c.base } else { c.paper },
+            );
         }
         for (cmd, label) in [
             (Cmd::FontFamily, "글꼴"),
@@ -780,7 +773,7 @@ impl Canvas<'_> {
                     | Cmd::Automatic
                     | Cmd::Alias
                     | Cmd::NoteXXAlias
-                    | Cmd::FontPage
+                    | Cmd::Settings(_)
                     | Cmd::Divider
                     | Cmd::BooksDivider
                     | Cmd::NotesDivider
@@ -795,10 +788,11 @@ impl Canvas<'_> {
                 if pressed && ui.dragging {
                     self.round(r.inset(1, p(2)), 7, c.soft);
                 } else if active {
-                    self.round(r, 9, c.base);
+                    let surface = if d.panel { c.settings } else { c.base };
+                    self.round(r, 9, surface);
                     self.rect(
                         Rect::new(r.x, r.mid_y(), r.w, r.bottom() - r.mid_y()),
-                        c.base,
+                        surface,
                     );
                 } else if hot || ui.hover == Some(Cmd::CloseTab(index)) {
                     self.round(r.inset(1, p(2)), 7, bg);
@@ -839,6 +833,44 @@ impl Canvas<'_> {
             | Cmd::Library(_)
             | Cmd::Show(Menu::Book | Menu::Books | Menu::Notes) => {
                 self.library_button(cmd, r, hot, pressed)
+            }
+            Cmd::Settings(page) if page != SettingsPage::Fonts => {
+                let selected =
+                    page == d.page || (page == SettingsPage::View && d.page == SettingsPage::Fonts);
+                if selected || hot {
+                    self.round(
+                        r,
+                        5,
+                        if pressed {
+                            c.pressed
+                        } else if hot {
+                            c.hover
+                        } else if d.dark {
+                            c.base
+                        } else {
+                            c.soft
+                        },
+                    );
+                }
+                if selected {
+                    self.round(Rect::new(r.x, r.mid_y() - p(8), p(3), p(16)), 2, c.accent);
+                }
+                let glyph = match page {
+                    SettingsPage::General => "\u{e713}",
+                    SettingsPage::View => "\u{e7f4}",
+                    SettingsPage::Info => "\u{e946}",
+                    SettingsPage::Fonts => unreachable!(),
+                };
+                self.icon(Rect::new(r.x, r.y, p(40), r.h), glyph, ink);
+                if r.w > p(50) {
+                    self.text(
+                        Rect::new(r.x + p(42), r.y, r.w - p(48), r.h),
+                        page.label(),
+                        f.text,
+                        ink,
+                        DT_LEFT,
+                    );
+                }
             }
             Cmd::Back => self.icon(r, "\u{e72b}", ink),
             Cmd::Panel => self.icon(r, "\u{e713}", ink),
@@ -970,7 +1002,7 @@ impl Canvas<'_> {
                     Accent::NoteXX => "NoteXX",
                     Accent::Custom => "직접 선택",
                 };
-                self.center(r, label, f.medium, ink);
+                self.center(r, label, f.text, ink);
             }
             Cmd::Theme(theme) => {
                 if d.settings.theme == theme {
@@ -984,7 +1016,7 @@ impl Canvas<'_> {
                         Theme::Light => "밝게",
                         Theme::Dark => "어둡게",
                     },
-                    f.medium,
+                    f.text,
                     ink,
                 );
             }

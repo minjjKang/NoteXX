@@ -44,6 +44,7 @@ const NOTICE_TIMER: usize = 2;
 const RESIZE_TIMER: usize = 3;
 const NOTE_TIMER: usize = 4;
 const DRAG_SCROLL_TIMER: usize = 5;
+const SWITCH_TIMER: usize = 6;
 thread_local! {
     static FRAMES:RefCell<HashMap<HWND,Rc<Frame>>>=RefCell::new(HashMap::new());
 }
@@ -376,6 +377,34 @@ impl Frame {
                 SetFocus(dest);
             }
         }
+    }
+    pub fn animate_switch(&self, cmd: Cmd, old: bool) {
+        let mut d = self.screen.borrow_mut();
+        if !d.panel || !d.page.rows().contains(&cmd) || d.switch(cmd) == Some(old) {
+            return;
+        }
+        let mut enabled = 0i32;
+        unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                (&mut enabled as *mut i32).cast(),
+                0,
+            );
+            if enabled == 0 || SetTimer(self.hwnd, SWITCH_TIMER, 15, None) == 0 {
+                d.motion = None;
+                return;
+            }
+        }
+        let from = d
+            .motion
+            .filter(|m| m.cmd == cmd)
+            .map_or(u8::from(old) as f32, |m| m.position(old));
+        d.motion = Some(crate::layout::SwitchMotion {
+            cmd,
+            start: std::time::Instant::now(),
+            from,
+        });
     }
     pub fn invalidate(&self) {
         unsafe {
@@ -844,7 +873,7 @@ impl Frame {
                             | Cmd::Alias
                             | Cmd::NoteXXAlias
                             | Cmd::Back
-                            | Cmd::FontPage
+                            | Cmd::Settings(_)
                             | Cmd::FontReset
                             | Cmd::FontFamily
                             | Cmd::FontStyle
@@ -1425,6 +1454,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         }
         WM_TIMER => match wp {
             DRAG_SCROLL_TIMER => frame.scroll_drag(),
+            SWITCH_TIMER => {
+                let mut d = frame.screen.borrow_mut();
+                let rect = d.motion.and_then(|m| frame.layout.borrow().button(m.cmd));
+                if !d.panel || rect.is_none() || d.motion.is_none_or(|m| m.progress() >= 1.0) {
+                    KillTimer(hwnd, wp);
+                    d.motion = None;
+                }
+                if let Some(r) = rect {
+                    frame.invalidate_rect(r);
+                }
+            }
             904 => {
                 KillTimer(hwnd, 904);
                 queue(hwnd, Event::SaveZoom);

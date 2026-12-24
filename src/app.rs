@@ -730,7 +730,9 @@ impl App {
                 }
                 let active = alias::notexx_active()?;
                 for w in &self.windows {
+                    let old = w.frame.screen.borrow().notexx_alias;
                     w.frame.screen.borrow_mut().notexx_alias = active;
+                    w.frame.animate_switch(cmd, old);
                     if w.panel() {
                         w.frame.invalidate();
                     }
@@ -751,11 +753,14 @@ impl App {
                 let on = alias::active()?;
                 let legacy = !on && alias::legacy_active().unwrap_or(false);
                 for w in &self.windows {
+                    let old;
                     {
                         let mut d = w.frame.screen.borrow_mut();
+                        old = d.alias;
                         d.alias = on;
                         d.legacy_alias = legacy;
                     }
+                    w.frame.animate_switch(cmd, old);
                     if w.panel() {
                         w.frame.invalidate();
                     }
@@ -909,7 +914,11 @@ impl App {
         }
         let dark = self.prefs.theme.dark();
         for w in &self.windows {
+            let old = w.frame.screen.borrow().switch(cmd);
             w.preferences(self.prefs, dark)?;
+            if let Some(old) = old {
+                w.frame.animate_switch(cmd, old);
+            }
         }
         self.persist()
     }

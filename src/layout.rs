@@ -1,7 +1,7 @@
 //! Geometry shared by painting, hit testing, popup placement and accessibility hints.
 use crate::{
     accent::Accent,
-    command::{Cmd, LibraryCmd as Lib, Menu, Mode, Search, View},
+    command::{Cmd, LibraryCmd as Lib, Menu, Mode, Search, SettingsPage, View},
     markdown::Mark,
     settings::{Settings, Theme},
 };
@@ -125,6 +125,36 @@ impl NotebookView {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct SwitchMotion {
+    pub cmd: Cmd,
+    pub start: std::time::Instant,
+    pub from: f32,
+}
+impl SwitchMotion {
+    pub fn progress(self) -> f32 {
+        (self.start.elapsed().as_secs_f32() / 0.17).min(1.0)
+    }
+    pub fn position(self, on: bool) -> f32 {
+        let t = self.progress();
+        self.from + (u8::from(on) as f32 - self.from) * t * (2.0 - t)
+    }
+}
+impl SettingsPage {
+    pub fn rows(self) -> &'static [Cmd] {
+        match self {
+            Self::General => &[Cmd::Background, Cmd::NoteXXAlias, Cmd::Alias],
+            Self::View => &[
+                Cmd::Theme(Theme::System),
+                Cmd::Accent(Accent::System),
+                Cmd::Settings(Self::Fonts),
+                Cmd::Wrap,
+            ],
+            Self::Info => &[Cmd::CheckUpdate, Cmd::Automatic],
+            Self::Fonts => &[],
+        }
+    }
+}
 #[derive(Default, Clone)]
 pub struct Display {
     pub pro: Option<NotebookView>,
@@ -137,7 +167,8 @@ pub struct Display {
     pub match_case: bool,
     pub panel: bool,
     pub settings_open: bool,
-    pub font_page: bool,
+    pub page: SettingsPage,
+    pub motion: Option<SwitchMotion>,
     pub dark: bool,
     pub applied_accent: Option<crate::accent::Colors>,
     pub settings: Settings,
@@ -154,6 +185,16 @@ pub struct Display {
 }
 
 impl Display {
+    pub fn switch(&self, cmd: Cmd) -> Option<bool> {
+        Some(match cmd {
+            Cmd::Wrap => self.settings.wrap,
+            Cmd::Background => self.settings.background,
+            Cmd::NoteXXAlias => self.notexx_alias,
+            Cmd::Alias => self.alias,
+            Cmd::Automatic => self.settings.automatic,
+            _ => return None,
+        })
+    }
     pub fn mode(&self) -> Mode {
         if self.pro.is_some() {
             Mode::Pro
@@ -345,7 +386,7 @@ impl Layout {
             );
         }
         if d.panel {
-            l.settings_layout(d.font_page);
+            l.settings_layout(d.page);
             return l;
         }
         let mut x = if let Some(pro) = &d.pro {
@@ -624,20 +665,33 @@ impl Layout {
         Rect::new(header.x, top, header.w, (full.bottom() - top).max(1))
     }
 
-    fn settings_layout(&mut self, fonts: bool) {
+    fn settings_layout(&mut self, page: SettingsPage) {
         let scale = self.scale;
         let p = |n| scale.px(n);
         let width = self.area.w;
-        let w = (width - p(40)).min(p(710));
-        let x = (width - w) / 2;
-        let extra = (self.area.h - self.title.h - p(510)).max(0);
-        let y = self.title.h + (extra / 4).min(p(46));
-        self.add(Cmd::Back, Rect::new(x, y + p(8), p(36), p(36)));
-        let first = y + p(52);
-        if fonts {
+        let compact = width < p(690);
+        let nav = if compact { p(40) } else { p(205) };
+        let margin = p(6);
+        let gap = if compact { p(10) } else { p(20) };
+        let content_left = margin + nav;
+        let available = width - content_left;
+        let w = (available - 2 * gap).min(p(730));
+        let x = content_left + (available - w) / 2;
+        let y = self.title.bottom() + p(6);
+        self.add(Cmd::Back, Rect::new(margin, y, p(40), p(36)));
+        let first = y + p(46);
+        for (i, item) in SettingsPage::NAV.into_iter().enumerate() {
+            let top = if item == SettingsPage::Info {
+                self.area.bottom() - margin - p(38)
+            } else {
+                first + i as i32 * p(42)
+            };
+            self.add(Cmd::Settings(item), Rect::new(margin, top, nav, p(38)));
+        }
+        if page == SettingsPage::Fonts {
             self.add(
                 Cmd::FontReset,
-                Rect::new(x + w - p(112), y + p(10), p(112), p(32)),
+                Rect::new(x + w - p(112), y + p(2), p(112), p(32)),
             );
             let controls = Rect::new(x, first, w, p(85));
             self.cards.push(controls);
@@ -670,52 +724,37 @@ impl Layout {
             ));
             return;
         }
-        let pitch = ((self.area.h - first - p(12)) / 8).clamp(p(23), p(85));
-        for i in 0..8 {
-            let card = Rect::new(
-                x,
-                first + i * pitch,
-                w,
-                pitch - if pitch < p(36) { p(1) } else { p(5) },
-            );
+        let rows = page.rows();
+        let pitch = ((self.area.h - first - p(10)) / rows.len() as i32).min(p(76));
+        for (i, &cmd) in rows.iter().enumerate() {
+            let card = Rect::new(x, first + i as i32 * pitch, w, pitch - p(4));
             self.cards.push(card);
-            if i < 2 {
-                let tw = if width >= p(680) { p(78) } else { p(66) };
-                let choices = if i == 0 {
-                    [Theme::System, Theme::Light, Theme::Dark].map(Cmd::Theme)
-                } else {
-                    [Accent::System, Accent::NoteXX, Accent::Custom].map(Cmd::Accent)
-                };
-                let height = p(28).min(card.h - p(8));
-                for (j, cmd) in choices.into_iter().enumerate() {
-                    self.add(
-                        cmd,
-                        Rect::new(
-                            card.right() - p(16) - (3 - j as i32) * tw,
-                            card.mid_y() - height / 2,
-                            tw,
-                            height,
-                        ),
-                    );
+            match cmd {
+                Cmd::Theme(_) | Cmd::Accent(_) => {
+                    let tw = p(76);
+                    let choices = if matches!(cmd, Cmd::Theme(_)) {
+                        [Theme::System, Theme::Light, Theme::Dark].map(Cmd::Theme)
+                    } else {
+                        [Accent::System, Accent::NoteXX, Accent::Custom].map(Cmd::Accent)
+                    };
+                    let height = p(28).min(card.h - p(8));
+                    for (j, choice) in choices.into_iter().enumerate() {
+                        self.add(
+                            choice,
+                            Rect::new(
+                                card.right() - p(16) - (3 - j as i32) * tw,
+                                card.mid_y() - height / 2,
+                                tw,
+                                height,
+                            ),
+                        );
+                    }
                 }
-            } else {
-                self.add(
-                    [
-                        Cmd::FontPage,
-                        Cmd::Wrap,
-                        Cmd::Background,
-                        Cmd::NoteXXAlias,
-                        Cmd::Alias,
-                        Cmd::Automatic,
-                    ][(i - 2) as usize],
-                    card,
-                );
-                if i == 7 {
-                    self.add(
-                        Cmd::CheckUpdate,
-                        Rect::new(card.right() - p(194), card.mid_y() - p(13), p(119), p(26)),
-                    );
-                }
+                Cmd::CheckUpdate => self.add(
+                    cmd,
+                    Rect::new(card.right() - p(136), card.mid_y() - p(16), p(120), p(32)),
+                ),
+                _ => self.add(cmd, card),
             }
         }
     }
@@ -783,16 +822,22 @@ mod tests {
                 (1040, 710),
                 (1920, 1080),
             ] {
-                for font_page in [false, true] {
+                for page in [
+                    SettingsPage::General,
+                    SettingsPage::View,
+                    SettingsPage::Info,
+                    SettingsPage::Fonts,
+                ] {
+                    let font_page = page == SettingsPage::Fonts;
                     let d = Display {
                         tabs: vec![TabFace::default()],
                         panel: true,
-                        font_page,
+                        page,
                         ..Default::default()
                     };
                     let l = Layout::build(scale.px(width), scale.px(height), scale, &d);
                     assert_eq!(l.button(Cmd::Tab(0)).unwrap().x, scale.px(10));
-                    assert_eq!(l.cards.len(), if font_page { 2 } else { 8 });
+                    assert_eq!(l.cards.len(), if font_page { 2 } else { page.rows().len() });
                     for c in &l.cards {
                         assert!(
                             c.y >= l.title.bottom() && c.bottom() <= l.area.h && c.w > 0 && c.h > 0
@@ -804,7 +849,26 @@ mod tests {
                         );
                         assert_eq!(l.hit(rect.mid_x(), rect.mid_y()), Some(cmd));
                     }
-                    if !font_page {
+                    for item in SettingsPage::NAV {
+                        let button = l.button(Cmd::Settings(item)).unwrap();
+                        assert_eq!(button.x, scale.px(6));
+                        assert_eq!(button.w, scale.px(if width < 690 { 40 } else { 205 }));
+                        assert!(button.right() < l.cards[0].x);
+                    }
+                    assert_eq!(
+                        l.button(Cmd::Back).unwrap().y - l.title.bottom(),
+                        scale.px(6)
+                    );
+                    let info = l.button(Cmd::Settings(SettingsPage::Info)).unwrap();
+                    let view = l.button(Cmd::Settings(SettingsPage::View)).unwrap();
+                    assert_eq!(l.area.bottom() - info.bottom(), scale.px(6));
+                    assert!(info.y > view.bottom());
+                    for card in &l.cards {
+                        let left = card.x - view.right();
+                        let right = l.area.right() - card.right();
+                        assert!((left - right).abs() <= 1);
+                    }
+                    if page == SettingsPage::View {
                         for mode in [Accent::System, Accent::NoteXX, Accent::Custom] {
                             let r = l.button(Cmd::Accent(mode)).unwrap();
                             let margin = scale.px(3);
