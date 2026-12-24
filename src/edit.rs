@@ -43,6 +43,7 @@ const EM_SETUNDOLIMIT: u32 = 1106;
 pub const EM_REDO: u32 = 1108;
 pub const EM_CANREDO: u32 = 1109;
 const EM_STOPGROUPTYPING: u32 = 1112;
+const LINE_SPACING: i32 = 26; // twentieths of the text height
 pub const EM_PASTESPECIAL: u32 = WM_USER + 64;
 const EM_SETTEXTMODE: u32 = 1113;
 const EM_GETTEXTEX: u32 = 1118;
@@ -279,6 +280,12 @@ impl Edit {
     fn send(self, message: u32, w: usize, l: isize) -> isize {
         unsafe { SendMessageW(self.0, message, w, l) }
     }
+    fn text_document(self) -> Option<windows::Win32::UI::Controls::RichEdit::ITextDocument> {
+        use windows::core::{IUnknown, Interface};
+        let mut ole: Option<IUnknown> = None;
+        self.send(WM_USER + 60, 0, (&mut ole as *mut _) as isize);
+        ole?.cast().ok()
+    }
     pub fn command(self, command: u32) -> bool {
         self.send(command, 0, 0) != 0
     }
@@ -405,7 +412,7 @@ impl Edit {
             size: size_of::<Paragraph>() as u32,
             mask: 0x100,
             unused: [0; 156],
-            spacing: 26,
+            spacing: LINE_SPACING,
             style: 0,
             rule: 5,
             rest: [0; 17],

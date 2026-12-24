@@ -1,38 +1,15 @@
 use super::*;
 use pulldown_cmark::{Event, Options, Parser, Tag};
-use windows_sys::core::GUID;
+use windows::Win32::UI::Controls::RichEdit::{tomResume, tomSuspend, ITextDocument};
 
-// TOM ITextDocument (tom.h). Suspend history only while applying display
-// attributes. Clearing the undo buffer would also discard the user's edits.
-type Object = *mut *const VTable;
-#[repr(C)]
-struct VTable {
-    query: unsafe extern "system" fn(Object, *const GUID, *mut Object) -> i32,
-    add_ref: usize,
-    release: unsafe extern "system" fn(Object) -> u32,
-    dispatch_and_document: [usize; 19],
-    undo: unsafe extern "system" fn(Object, i32, *mut i32) -> i32,
-}
-struct Pause(Object);
+// Suspend history only while applying display attributes. Clearing the undo
+// buffer would also discard the user's edits.
+struct Pause(ITextDocument);
 impl Pause {
     fn new(ed: Edit) -> Option<Self> {
-        let mut ole: Object = null_mut();
-        let mut doc: Object = null_mut();
-        let iid = GUID::from_u128(0x8cc497c0_a1df_11ce_8098_00aa0047be5d);
-        ed.send(WM_USER + 60, 0, (&mut ole as *mut Object) as isize);
-        if ole.is_null() {
-            return None;
-        }
+        let doc = ed.text_document()?;
         unsafe {
-            ((**ole).query)(ole, &iid, &mut doc);
-            ((**ole).release)(ole);
-            if doc.is_null() {
-                return None;
-            }
-            if ((**doc).undo)(doc, -9999995, null_mut()) < 0 {
-                ((**doc).release)(doc);
-                return None;
-            }
+            doc.Undo(tomSuspend.0).ok()?;
         }
         Some(Self(doc))
     }
@@ -40,8 +17,7 @@ impl Pause {
 impl Drop for Pause {
     fn drop(&mut self) {
         unsafe {
-            ((**self.0).undo)(self.0, -9999994, null_mut());
-            ((**self.0).release)(self.0);
+            let _ = self.0.Undo(tomResume.0);
         }
     }
 }

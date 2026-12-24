@@ -476,9 +476,12 @@ impl Window {
         let (row, col, selected, count) = self.index.borrow_mut().metrics(ed);
         let mut d = self.frame.screen.borrow_mut();
         d.position = format!("줄 {row}, 열 {col}");
-        let rows = self.frame.columns.borrow().count();
-        d.count = if rows > 1 {
+        let columns = self.frame.columns.borrow();
+        let rows = columns.count();
+        d.count = if rows > 1 && columns.selected() {
             format!("{count}자 · {rows}줄 세로 선택")
+        } else if rows > 1 {
+            format!("{count}자 · 커서 {rows}개")
         } else if selected > 0 {
             format!("{count}자 중 {selected}자 선택")
         } else {

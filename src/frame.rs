@@ -442,11 +442,12 @@ impl Frame {
         let before = columns.count();
         if before > 0 {
             match msg {
-                WM_PAINT => {
+                WM_PAINT if wp == 0 => {
                     let dark = self.screen.try_borrow().is_ok_and(|d| d.dark);
-                    columns.paint(ed, wp, lp, dark);
+                    columns.paint(ed, dark);
                     return Some(0);
                 }
+                WM_ERASEBKGND => return Some(1),
                 WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION => {
                     // Allow the default composition window to deliver committed
                     // text via WM_IME_CHAR, possibly during this very call.

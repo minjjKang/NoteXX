@@ -1,13 +1,21 @@
-//! Rectangular selections in the Pro source editor. Rich Edit owns the active
-//! range. Keep the other rows in document order, in the same UTF-16 coordinates.
+//! Rectangular selections in the Pro source editor. Keep the native selection
+//! on the active row for commands, but paint all rows together.
 mod clipboard;
 
 use super::*;
+use windows::{
+    core::BSTR,
+    Win32::UI::Controls::RichEdit::{tomAllowOffClient, tomClientCoord, tomConstants},
+};
 use windows_sys::Win32::{
     Foundation::{POINT, RECT},
     Graphics::Gdi::*,
     UI::{Input::KeyboardAndMouse::*, Shell::DefSubclassProc},
 };
+
+const EM_HIDESELECTION: u32 = WM_USER + 63;
+// This timer shares the Rich Edit HWND with the control's internal timers.
+const BLINK_TIMER: usize = 0x4e585843;
 
 #[derive(Default)]
 pub struct Columns {
@@ -18,9 +26,40 @@ pub struct Columns {
     // Preserve the desired horizontal positions across short lines.
     edges: Option<(i32, i32)>,
     high_surrogate: Option<u16>,
+    blink_off: bool,
+    caret_rects: Vec<RECT>,
 }
 
 impl Edit {
+    // Rich Edit can draw a newly selected range synchronously. Keep it frozen
+    // until the real primary selection is in place and its native UI hidden.
+    fn update_columns(self, primary: Range, change: Option<(Range, &[u16])>) -> bool {
+        let Some(doc) = self.text_document() else {
+            return false;
+        };
+        unsafe {
+            let frozen = doc.Freeze().is_ok();
+            let ok = change.is_none_or(|(r, text)| {
+                // A detached TOM range changes the span in one undo step
+                // without selecting any of the text between the columns.
+                self.command(EM_STOPGROUPTYPING);
+                let result = doc
+                    .Range(r.start, r.end)
+                    .and_then(|span| span.SetText(&BSTR::from_wide(text)));
+                self.command(EM_STOPGROUPTYPING);
+                result.is_ok()
+            });
+            if ok {
+                self.select(primary.start, primary.end);
+                self.send(EM_HIDESELECTION, 1, 0);
+            }
+            if frozen {
+                let _ = doc.Unfreeze();
+            }
+            ok
+        }
+    }
+
     fn line(self, cp: i32) -> i32 {
         self.send(EM_EXLINEFROMCHAR, 0, cp as isize).max(0) as i32
     }
@@ -106,11 +145,21 @@ impl Columns {
         self.rows.iter().any(|r| r.start != r.end)
     }
 
-    fn show(&self, ed: Edit) {
-        let r = self.primary();
-        ed.select(r.start, r.end);
+    fn show(&mut self, ed: Edit) {
+        ed.update_columns(self.primary(), None);
         ed.command(EM_SCROLLCARET);
+        self.restart_carets(ed);
+    }
+
+    fn restart_carets(&mut self, ed: Edit) {
+        self.blink_off = false;
         unsafe {
+            let interval = GetCaretBlinkTime();
+            if GetFocus() == ed.0 && self.drag.is_none() && !matches!(interval, 0 | u32::MAX) {
+                SetTimer(ed.0, BLINK_TIMER, interval, None);
+            } else {
+                KillTimer(ed.0, BLINK_TIMER);
+            }
             InvalidateRect(ed.0, null(), 0);
         }
     }
@@ -121,7 +170,9 @@ impl Columns {
         }
         let dragging = self.drag.is_some();
         *self = Self::default();
+        ed.send(EM_HIDESELECTION, 0, 0);
         unsafe {
+            KillTimer(ed.0, BLINK_TIMER);
             if dragging && GetCapture() == ed.0 {
                 ReleaseCapture();
             }
@@ -293,66 +344,86 @@ impl Columns {
             });
             prev = row.end;
         }
-        if output != input {
-            let Ok(value) = String::from_utf16(&output) else {
-                return false;
-            };
-            ed.select(start, end);
-            ed.replace(&value);
+        let primary = if self.upward {
+            carets[0]
+        } else {
+            carets[carets.len() - 1]
+        };
+        let change = (output != input).then_some((Range { start, end }, output.as_slice()));
+        if !ed.update_columns(primary, change) {
+            return false;
         }
         self.rows = carets;
         self.edges = None;
         self.leftward = false;
-        self.show(ed);
+        ed.command(EM_SCROLLCARET);
+        self.restart_carets(ed);
         true
     }
 
-    // Paint only the region Rich Edit has just redrawn so partial invalidations
-    // never toggle an existing highlight a second time.
-    pub unsafe fn paint(&self, ed: Edit, wp: usize, lp: isize, dark: bool) {
-        let region = CreateRectRgn(0, 0, 0, 0);
-        GetUpdateRgn(ed.0, region, 0);
-        DefSubclassProc(ed.0, WM_PAINT, wp, lp);
-        let dc = GetDC(ed.0);
-        SelectClipRgn(dc, region);
-        DeleteObject(region);
-        // XOR the paper toward the native blue selection tint without
-        // replacing the text or its Markdown formatting.
-        let brush = CreateSolidBrush(if dark { 0x00904408 } else { 0x00113564 });
-        let old = SelectObject(dc, brush);
+    // Render text, highlights and carets into one bitmap. The display never
+    // sees a bare text frame between two multi-cursor frames.
+    pub unsafe fn paint(&mut self, ed: Edit, dark: bool) {
+        let mut ps = PAINTSTRUCT::default();
+        let dest = BeginPaint(ed.0, &mut ps);
+        let r = ps.rcPaint;
+        if !dest.is_null() && r.left < r.right && r.top < r.bottom {
+            let mut dc = null_mut();
+            let buffer = BeginBufferedPaint(dest, &r, BPBF_COMPATIBLEBITMAP, null(), &mut dc);
+            if buffer == 0 {
+                dc = dest;
+            }
+            ed.send(WM_PRINTCLIENT, dc as usize, PRF_CLIENT as isize);
+            self.paint_rows(ed, dc, dark);
+            if buffer != 0 {
+                EndBufferedPaint(buffer, 1);
+            }
+        }
+        EndPaint(ed.0, &ps);
+    }
+
+    unsafe fn paint_rows(&mut self, ed: Edit, dc: HDC, dark: bool) {
+        let Some(doc) = ed.text_document() else {
+            return;
+        };
         let mut rect = RECT::default();
         ed.send(EM_GETRECT, 0, (&mut rect as *mut _) as isize);
+        let saved = SaveDC(dc);
         IntersectClipRect(dc, rect.left, rect.top, rect.right, rect.bottom);
-        let primary = self.primary();
+        let brush = GetStockObject(DC_BRUSH);
+        SelectObject(dc, brush);
+        let ink = crate::paint::Palette::new(dark).ink;
+        let mut width = 1u32;
+        SystemParametersInfoW(SPI_GETCARETWIDTH, 0, (&mut width as *mut u32).cast(), 0);
+        let focused = GetFocus() == ed.0;
+        self.caret_rects.clear();
         let first = ed.top_character();
-        for &r in &self.rows {
-            if r == primary || r.end < first {
-                continue;
-            }
+        let visible = self.rows.partition_point(|r| r.end < first);
+        for r in &self.rows[visible..] {
             let a = ed.point(r.start);
-            if a.y > rect.bottom {
+            if a.y >= rect.bottom {
                 break;
             }
-            let b = ed.point(r.end);
-            let line = ed.line(r.start);
-            let next = ed.line_start(line + 1);
-            let height = if next >= 0 {
-                ed.point(next).y - a.y
-            } else if line > 0 {
-                a.y - ed.point(ed.line_start(line - 1)).y
-            } else {
-                18
-            };
-            if r.start == r.end {
-                let caret = RECT {
-                    left: a.x,
-                    top: a.y,
-                    right: a.x + 2,
-                    bottom: a.y + height,
-                };
-                InvertRect(dc, &caret);
-            } else {
+            // Ask for this line's own bottom, even on the last line or
+            // immediately below a Markdown heading with a different font.
+            let flags = tomConstants(tomClientCoord.0 | tomAllowOffClient.0 | TA_BOTTOM as i32);
+            let (mut x, mut bottom) = (0, 0);
+            if doc
+                .Range(r.start, r.start)
+                .and_then(|range| range.GetPoint(flags, &mut x, &mut bottom))
+                .is_err()
+            {
+                continue;
+            }
+            let height = bottom - a.y;
+            if height <= 0 {
+                continue;
+            }
+            let mut active = a.x;
+            if r.start != r.end {
+                let b = ed.point(r.end);
                 let right = if b.y == a.y { b.x } else { rect.right };
+                SetDCBrushColor(dc, if dark { 0x00904408 } else { 0x00113564 });
                 PatBlt(
                     dc,
                     a.x.min(right),
@@ -361,11 +432,27 @@ impl Columns {
                     height,
                     PATINVERT,
                 );
+                if !self.leftward {
+                    active = right;
+                }
+            }
+            if focused {
+                // Exclude the extra paragraph leading from the insertion bar.
+                let h = (height * 20 + LINE_SPACING / 2) / LINE_SPACING;
+                let caret = RECT {
+                    left: active,
+                    top: a.y,
+                    right: active + width as i32,
+                    bottom: a.y + h,
+                };
+                self.caret_rects.push(caret);
+                if !self.blink_off {
+                    SetDCBrushColor(dc, ink);
+                    FillRect(dc, &caret, brush);
+                }
             }
         }
-        SelectObject(dc, old);
-        DeleteObject(brush);
-        ReleaseDC(ed.0, dc);
+        RestoreDC(dc, saved);
     }
 
     pub unsafe fn message(&mut self, ed: Edit, msg: u32, wp: usize, lp: isize) -> Option<bool> {
@@ -391,6 +478,8 @@ impl Columns {
                     ReleaseCapture();
                     if self.rows.len() == 1 {
                         self.clear(ed);
+                    } else {
+                        self.restart_carets(ed);
                     }
                 }
                 return Some(true);
@@ -412,6 +501,21 @@ impl Columns {
             return None;
         }
         let success = match msg {
+            WM_TIMER if wp == BLINK_TIMER => {
+                if self.drag.is_none() && GetFocus() == ed.0 {
+                    self.blink_off = !self.blink_off;
+                    for rect in &self.caret_rects {
+                        InvalidateRect(ed.0, rect, 0);
+                    }
+                }
+                true
+            }
+            WM_SETFOCUS | WM_KILLFOCUS | WM_SETREDRAW if msg != WM_SETREDRAW || wp != 0 => {
+                DefSubclassProc(ed.0, msg, wp, lp);
+                ed.send(EM_HIDESELECTION, 1, 0);
+                self.restart_carets(ed);
+                true
+            }
             WM_RBUTTONUP => {
                 DefWindowProcW(ed.0, msg, wp, lp);
                 true
@@ -531,6 +635,8 @@ mod tests {
         let original = "abcdef\rghijkl\rmnopqr";
         ed.replace(original);
         drag(ed, 17, 1);
+        w.status();
+        assert!(w.frame.screen.borrow().count.contains("3줄 세로 선택"));
         assert_eq!(w.frame.columns.borrow().count(), 3);
         assert_eq!(
             w.frame.columns.borrow().copy_text(ed).unwrap(),
@@ -562,7 +668,7 @@ mod tests {
             w.frame.columns.borrow().copy_text(ed).unwrap(),
             "b\r\n\r\nd"
         );
-        ed.send(WM_KEYDOWN, VK_DELETE as usize, 1);
+        chord(ed, &[], WM_KEYDOWN, VK_DELETE as usize, 1);
         assert_eq!(ed.text().unwrap(), "a\r\rc");
         for ch in "💡".encode_utf16() {
             ed.send(WM_CHAR, ch as usize, 1);
@@ -649,7 +755,7 @@ mod tests {
         ed.send(WM_CHAR, '!' as usize, 1);
         assert_eq!(ed.text().unwrap(), "a글!b\rc글!d\re글!f");
         w.status();
-        assert!(w.frame.screen.borrow().count.contains("3줄"));
+        assert!(w.frame.screen.borrow().count.contains("커서 3개"));
         ed.send(WM_LBUTTONDOWN, 1, 0);
         ed.send(WM_LBUTTONUP, 0, 0);
         assert_eq!(w.frame.columns.borrow().count(), 0);
@@ -672,5 +778,89 @@ mod tests {
         assert_eq!(w.frame.columns.borrow().count(), 3);
         ed.send(WM_CHAR, 'z' as usize, 1);
         assert_eq!(ed.text().unwrap(), "ab!zcd\rx!z\ref!zgh\r!");
+    }
+
+    #[test]
+    fn columns_keep_the_primary_caret_and_change_notifications_during_typing() {
+        let _guard = test_ui();
+        let (_data, mut w) = test_pro();
+        let ed = w.source();
+        ed.replace("abcdef\rghijkl\rmnopqr");
+        drag(ed, 17, 1);
+        ed.set_modified(false);
+        while crate::event::pop().is_some() {}
+        for (ch, cp) in [('한', 2), ('글', 3)] {
+            ed.send(WM_CHAR, ch as usize, 1);
+            assert_eq!(ed.selection(), Range { start: cp, end: cp });
+            assert!(ed.modified());
+            assert!(!w.frame.columns.borrow().selected());
+            let mut changed = false;
+            while let Some((hwnd, ev)) = crate::event::pop() {
+                if let crate::event::Event::Content(child) = ev {
+                    changed |= hwnd == w.hwnd() && child == ed.0;
+                }
+            }
+            assert!(changed);
+        }
+        assert_eq!(ed.text().unwrap(), "a한글def\rg한글jkl\rm한글pqr");
+        w.edit_command(Cmd::Undo).unwrap();
+        assert_eq!(ed.text().unwrap(), "a한def\rg한jkl\rm한pqr");
+    }
+
+    #[test]
+    fn columns_paint_all_carets_together_and_clear_the_highlight_on_input() {
+        let _guard = test_ui();
+        let (_data, w) = test_pro();
+        let ed = w.source();
+        ed.replace("header\rabcdef\rghijkl\rmnopqr");
+        unsafe {
+            // A fully transparent window gets real Rich Edit paints and a
+            // caret without showing the test document on the desktop.
+            let h = w.hwnd();
+            SetWindowLongW(
+                h,
+                GWL_EXSTYLE,
+                (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as i32,
+            );
+            SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            SetFocus(ed.0);
+            RedrawWindow(
+                h,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            );
+            let pixels = |column| {
+                UpdateWindow(ed.0);
+                let dc = GetDC(ed.0);
+                let colors = [1, 2, 3].map(|line| {
+                    let pt = ed.point(ed.line_start(line) + column);
+                    GetPixel(dc, pt.x, pt.y + 1)
+                });
+                ReleaseDC(ed.0, dc);
+                colors
+            };
+            let paper = pixels(2);
+            drag(ed, 24, 8);
+            assert!(pixels(2).iter().zip(paper).all(|(color, bg)| *color != bg));
+            ed.send(WM_CHAR, 'x' as usize, 1);
+            assert_eq!(pixels(1), paper);
+            let bars = pixels(2);
+            assert!(bars
+                .iter()
+                .all(|color| *color == bars[0] && *color != paper[0]));
+            ed.send(WM_TIMER, BLINK_TIMER, 0);
+            assert_eq!(pixels(2), paper);
+            ed.send(WM_CHAR, 'y' as usize, 1);
+            assert_eq!(pixels(2), paper);
+            assert_eq!(pixels(3), bars);
+            ed.send(WM_TIMER, BLINK_TIMER, 0);
+            assert_eq!(pixels(3), paper);
+            ed.send(WM_TIMER, BLINK_TIMER, 0);
+            assert_eq!(pixels(3), bars);
+            ed.send(WM_KEYDOWN, VK_ESCAPE as usize, 1);
+            assert_eq!(w.frame.columns.borrow().count(), 0);
+        }
     }
 }
