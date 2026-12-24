@@ -1,7 +1,7 @@
 //! Painting shared by the notebook sidebar and its compact selectors.
 use super::*;
 use crate::{command::LibraryCmd as Lib, layout::NotebookView};
-use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_SELECTED};
 
 pub fn draw_row(item: &DRAWITEMSTRUCT, ui: &PaintState<'_>, book: bool) {
     let Some(pro) = &ui.display.pro else { return };
@@ -92,9 +92,6 @@ pub fn draw_row(item: &DRAWITEMSTRUCT, ui: &PaintState<'_>, book: bool) {
         }
     }
     unsafe {
-        if item.itemState & ODS_FOCUS != 0 && GetFocus() == item.hwndItem {
-            DrawFocusRect(dc, &area.inset(p(2), p(2)).raw());
-        }
         RestoreDC(dc, saved);
     }
 }
