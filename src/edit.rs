@@ -51,6 +51,7 @@ pub const EN_SELCHANGE: u32 = 1794;
 const ENM_CHANGE: u32 = 1;
 const ENM_SCROLL: u32 = 4;
 const ENM_SELCHANGE: u32 = 524288;
+const TM_PLAINTEXT: usize = 1;
 const TM_RICHTEXT: usize = 2;
 const TM_MULTILEVELUNDO: usize = 8;
 const TM_MULTICODEPAGE: usize = 32;
@@ -199,7 +200,13 @@ unsafe extern "system" fn read_stream(
 }
 
 impl Edit {
+    pub fn plain(parent: HWND) -> io::Result<Self> {
+        Self::create_control(parent, false, TM_PLAINTEXT)
+    }
     pub fn create(parent: HWND, preview: bool) -> io::Result<Self> {
+        Self::create_control(parent, preview, TM_RICHTEXT)
+    }
+    fn create_control(parent: HWND, preview: bool, text_mode: usize) -> io::Result<Self> {
         let style = WS_CHILD
             | WS_CLIPSIBLINGS
             | WS_TABSTOP
@@ -233,7 +240,7 @@ impl Edit {
         } else {
             if control.send(
                 EM_SETTEXTMODE,
-                TM_RICHTEXT | TM_MULTILEVELUNDO | TM_MULTICODEPAGE,
+                text_mode | TM_MULTILEVELUNDO | TM_MULTICODEPAGE,
                 0,
             ) != 0
             {
@@ -420,8 +427,6 @@ impl Edit {
             .send(EM_GETLINE, 0, buf.as_mut_ptr() as isize)
             .clamp(0, buf.len() as isize);
         String::from_utf16_lossy(&buf[..len as usize])
-            .trim()
-            .trim_start_matches('#')
             .trim()
             .to_owned()
     }

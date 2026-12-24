@@ -51,6 +51,8 @@ pub struct Settings {
     pub zoom: i32,
     pub width: i32,
     pub height: i32,
+    pub pro_width: i32,
+    pub pro_height: i32,
 }
 
 impl Default for Settings {
@@ -64,6 +66,8 @@ impl Default for Settings {
             zoom: 100,
             width: 1040,
             height: 710,
+            pro_width: 1280,
+            pro_height: 800,
         }
     }
 }
@@ -122,6 +126,8 @@ impl Settings {
                 "zoom" => cfg.zoom = number(100, 50, 300),
                 "width" => cfg.width = number(cfg.width, 500, 8192),
                 "height" => cfg.height = number(cfg.height, 320, 8192),
+                "pro_width" => cfg.pro_width = number(cfg.pro_width, 500, 8192),
+                "pro_height" => cfg.pro_height = number(cfg.pro_height, 330, 8192),
                 _ => (),
             }
         }
@@ -129,7 +135,7 @@ impl Settings {
     }
     fn serialize(self) -> String {
         format!(
-            "theme={}\nfont={}\nsize={}\nstyle={}\nautomatic={}\nbackground={}\nwrap={}\nzoom={}\nwidth={}\nheight={}\n",
+            "theme={}\nfont={}\nsize={}\nstyle={}\nautomatic={}\nbackground={}\nwrap={}\nzoom={}\nwidth={}\nheight={}\npro_width={}\npro_height={}\n",
             self.theme.name(),
             self.font.name(),
             self.font.size,
@@ -139,7 +145,9 @@ impl Settings {
             self.wrap,
             self.zoom,
             self.width,
-            self.height
+            self.height,
+            self.pro_width,
+            self.pro_height
         )
     }
     pub fn save(self) -> io::Result<()> {

@@ -1,5 +1,5 @@
 use crate::{
-    command::Cmd,
+    command::{Cmd, Mode},
     document::wide,
     event::{invoke, queue, Event},
 };
@@ -43,6 +43,7 @@ thread_local! {
 
 #[derive(Default, PartialEq, Debug)]
 pub struct Launch {
+    pub mode: Mode,
     pub window: bool,
     pub tab: bool,
     pub files: Vec<PathBuf>,
@@ -55,6 +56,10 @@ impl Launch {
         for arg in args {
             if options && arg == "--" {
                 options = false;
+            } else if options && arg == "--pro" {
+                result.mode = Mode::Pro;
+            } else if options && arg == "--light" {
+                result.mode = Mode::Light;
             } else if options && arg == "--new-window" {
                 result.window = true;
             } else if options && arg == "--new-tab" {
@@ -66,15 +71,26 @@ impl Launch {
                     .push(std::path::absolute(&path).unwrap_or(path));
             }
         }
+        // A notebook workspace never creates a second window or a tab.
+        if result.mode == Mode::Pro {
+            result.window = false;
+            result.tab = false;
+        }
         result
     }
     /// A taskbar middle-click starts a second copy with no file arguments.
     /// The broker forwards that request to the existing UI thread.
     pub fn wants_new_window(&self, visible: bool) -> bool {
-        self.window || (visible && !self.tab && self.files.is_empty())
+        self.mode == Mode::Light && (self.window || (visible && !self.tab && self.files.is_empty()))
     }
     fn encode(&self) -> Vec<u16> {
-        let mut words = vec![self.window as u16, self.tab as u16];
+        // Keep the original two-word header for existing Light launchers.
+        let target = if self.mode == Mode::Pro {
+            2
+        } else {
+            self.window as u16
+        };
+        let mut words = vec![target, self.tab as u16];
         for path in &self.files {
             words.extend(path.as_os_str().encode_wide());
             words.push(0);
@@ -82,10 +98,20 @@ impl Launch {
         words
     }
     fn decode(words: &[u16]) -> Option<Self> {
-        if words.len() < 2 || words[0] > 1 || words[1] > 1 || words.len() > MAX_IPC_WORDS {
+        if words.len() < 2
+            || words[0] > 2
+            || words[1] > 1
+            || (words[0] == 2 && words[1] != 0)
+            || words.len() > MAX_IPC_WORDS
+        {
             return None;
         }
         let mut request = Self {
+            mode: if words[0] == 2 {
+                Mode::Pro
+            } else {
+                Mode::Light
+            },
             window: words[0] == 1,
             tab: words[1] == 1,
             files: Vec::new(),
@@ -249,6 +275,7 @@ impl Drop for Resident {
         self.set_tray(false);
         unsafe {
             DestroyWindow(self.hwnd);
+            UnregisterClassW(CLASS, GetModuleHandleW(null()));
         }
     }
 }
@@ -354,6 +381,7 @@ mod tests {
     }
     #[test]
     fn second_launch_wakes_the_existing_message_loop() {
+        let _guard = crate::edit::test_ui();
         let host = Resident::acquire(&Launch::default()).unwrap().unwrap();
         let request =
             || Launch::arguments(["--new-window", "메모 📖 1.md", "둘.txt"].map(OsString::from));
@@ -397,5 +425,32 @@ mod tests {
         assert!(Launch::decode(&[0, 0, 97, 0]).is_none());
         assert!(Launch::decode(&[0, 2]).is_none());
         assert!(Launch::decode(&[1, 0, 65]).is_none());
+    }
+
+    #[test]
+    fn pro_requests_survive_ipc_and_cannot_request_tabs_or_another_pro_window() {
+        let pro = Launch::arguments(
+            [
+                "--new-window",
+                "--pro",
+                "--new-tab",
+                "읽기.md",
+                "--",
+                "--light",
+            ]
+            .map(OsString::from),
+        );
+        assert_eq!(pro.mode, Mode::Pro);
+        assert!(!pro.tab && !pro.window && !pro.wants_new_window(true));
+        assert_eq!(pro.files.len(), 2);
+        assert_eq!(Launch::decode(&pro.encode()).unwrap(), pro);
+        assert!(!Launch::arguments(["--pro"].map(OsString::from)).wants_new_window(true));
+        assert_eq!(
+            Launch::arguments(["--pro", "--light"].map(OsString::from)),
+            Launch::default()
+        );
+        assert_eq!(Launch::decode(&[0, 0]).unwrap(), Launch::default());
+        assert!(Launch::decode(&[2, 1]).is_none());
+        assert!(Launch::decode(&[3, 0]).is_none());
     }
 }

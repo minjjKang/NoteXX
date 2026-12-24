@@ -1,7 +1,10 @@
 //! Native window procedures are reentrant (notably during modal dialogs).
 //! They only enqueue document changes. The owning message loop handles one at
 //! a time, with no borrowed application state inside a callback.
-use crate::{command::Cmd, shell::Launch};
+use crate::{
+    command::{Cmd, LibraryCmd},
+    shell::Launch,
+};
 use std::{cell::RefCell, collections::VecDeque, path::PathBuf};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
@@ -20,6 +23,9 @@ pub enum Event {
     Resized,
     SaveZoom,
     SaveSession,
+    SaveNote,
+    FilterChanged,
+    LibraryMenu(LibraryCmd, POINT),
     SystemTheme,
     TaskbarCreated,
     UpdateTick,

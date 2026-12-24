@@ -5,6 +5,13 @@ use crate::{
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Light,
+    Pro,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum View {
     #[default]
     Write,
@@ -31,15 +38,41 @@ pub enum Menu {
     List,
     Tabs,
     Zoom,
-    Type,
     Encoding,
     Eol,
+    Books,
+    Notes,
+    Book,
+    Note,
+    Move,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryCmd {
+    NewBook,
+    NewNote,
+    RenameBook,
+    RenameNote,
+    RemoveBook,
+    TrashNote,
+    Book(usize),
+    Note(usize),
+    MoveTo(usize),
+    Filter,
+    ClearFilter,
+    Refresh,
+    OpenFolder,
+    OpenTrash,
+    Sidebar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmd {
     New,
     NewWindow,
+    OpenPro,
+    CopyToPro,
+    Library(LibraryCmd),
     Detach,
     Open,
     Save,
@@ -73,7 +106,6 @@ pub enum Cmd {
     NoteXXAlias,
     View(View),
     Mark(Mark),
-    Markdown(bool),
     Encoding(Encoding),
     Eol(Eol),
     Zoom(i32),
@@ -94,6 +126,71 @@ pub enum Cmd {
 }
 
 impl Cmd {
+    pub fn needs_document(self) -> bool {
+        use Cmd::*;
+        matches!(
+            self,
+            Mark(_)
+                | View(_)
+                | Save
+                | SaveAs
+                | Cut
+                | Copy
+                | Paste
+                | SelectAll
+                | Delete
+                | Undo
+                | Redo
+                | Encoding(_)
+                | Eol(_)
+                | Search(_)
+                | Find(_)
+                | MatchCase
+                | ReplaceOne
+                | ReplaceAll
+                | Show(
+                    Menu::Format
+                        | Menu::Heading
+                        | Menu::List
+                        | Menu::Move
+                        | Menu::Note
+                        | Menu::Encoding
+                        | Menu::Eol
+                )
+                | Library(LibraryCmd::RenameNote | LibraryCmd::MoveTo(_) | LibraryCmd::TrashNote)
+        )
+    }
+    /// Apply the same boundary to menus, hotkeys, toolbar and forwarded events.
+    pub fn allowed(self, mode: Mode) -> bool {
+        use Cmd::*;
+        match self {
+            New
+            | Detach
+            | Tab(_)
+            | CloseTab(_)
+            | Cycle(_)
+            | MoveTab(_, _)
+            | Show(Menu::Tabs)
+            | CopyToPro
+            | OpenPro => mode == Mode::Light,
+            Mark(_)
+            | View(_)
+            | Divider
+            | Library(_)
+            | Show(
+                Menu::Format
+                | Menu::Heading
+                | Menu::List
+                | Menu::Books
+                | Menu::Notes
+                | Menu::Book
+                | Menu::Note
+                | Menu::Move,
+            ) => mode == Mode::Pro,
+            _ => true,
+        }
+    }
+
     pub fn hint(self) -> &'static str {
         use crate::command::Search as S;
         use crate::command::View as V;
@@ -101,14 +198,26 @@ impl Cmd {
         use Cmd::*;
         match self {
             New => "새 탭 (Ctrl+T)",
-            NewWindow => "새 창 (Ctrl+N)",
+            NewWindow => "새 Light 창",
+            OpenPro => "Pro 노트북 열기 (Ctrl+Shift+O)",
+            Library(LibraryCmd::NewBook) => "새 노트북 (Ctrl+Shift+N)",
+            Library(LibraryCmd::NewNote) => "새 노트 (Ctrl+N)",
+            Library(LibraryCmd::RenameNote) => "노트 제목 변경 (F2)",
+            Library(LibraryCmd::Filter) => "모든 노트 제목 검색 (Ctrl+Shift+F)",
+            Library(LibraryCmd::ClearFilter) => "검색 지우기 (Esc)",
+            Library(LibraryCmd::Refresh) => "노트북 새로 고침 (F5)",
+            Library(LibraryCmd::OpenFolder) => "현재 노트북 폴더 열기",
+            Library(LibraryCmd::Sidebar) => "노트북과 노트 목록 표시/숨기기",
+            Show(Menu::Book) => "노트북 관리",
+            Show(Menu::Note) => "노트 관리",
+            Show(Menu::Books) => "노트북 선택",
+            Show(Menu::Notes) => "노트 선택",
             CloseTab(_) => "탭 닫기 (Ctrl+W)",
             Show(Menu::Tabs) => "열린 탭 목록",
             Show(Menu::Heading) => "제목 수준",
             Show(Menu::Format) => "Markdown 서식",
             Show(Menu::List) => "목록 형식",
             Show(Menu::Zoom) => "확대/축소",
-            Show(Menu::Type) => "저장 형식",
             Show(Menu::Eol) => "줄 바꿈 방식",
             Show(Menu::Encoding) => "파일 인코딩",
             Panel => "설정 (Ctrl+,)",

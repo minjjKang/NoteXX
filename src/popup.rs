@@ -1,7 +1,7 @@
 //! Commands shared by the themed flyout and Windows' accessible menu fallback.
 mod flyout;
 use crate::{
-    command::{Cmd, Menu, Search, View},
+    command::{Cmd, LibraryCmd as Lib, Menu, Search, View},
     document::wide,
     markdown::Mark,
 };
@@ -25,7 +25,17 @@ struct Row {
 
 fn glyph(c: Cmd) -> &'static str {
     match c {
-        Cmd::New => "\u{e710}",
+        Cmd::New | Cmd::Library(Lib::NewNote) => "\u{e710}",
+        Cmd::OpenPro | Cmd::Show(Menu::Book | Menu::Books) => "\u{e82d}",
+        Cmd::CopyToPro | Cmd::Library(Lib::NewBook) => "\u{e82e}",
+        Cmd::Show(Menu::Note | Menu::Notes) => "\u{e8a5}",
+        Cmd::Show(Menu::Move) | Cmd::Library(Lib::MoveTo(_)) => "\u{e8de}",
+        Cmd::Library(Lib::Refresh) => "\u{e72c}",
+        Cmd::Library(Lib::RenameBook | Lib::RenameNote) => "\u{e70f}",
+        Cmd::Library(Lib::TrashNote | Lib::RemoveBook | Lib::OpenTrash) => "\u{e74d}",
+        Cmd::Library(Lib::Filter) => "\u{e721}",
+        Cmd::Library(Lib::OpenFolder) => "\u{e838}",
+        Cmd::Library(Lib::Sidebar) => "\u{e700}",
         Cmd::Detach => "\u{e8a7}",
         Cmd::NewWindow => "\u{e78b}",
         Cmd::Open => "\u{e838}",

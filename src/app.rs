@@ -1,6 +1,6 @@
 use crate::{
     alias,
-    command::{Cmd, Menu, Search, View},
+    command::{Cmd, LibraryCmd as Lib, Menu, Mode, Search, View},
     dialog, edit,
     event::{self, Event},
     font::{Font, MAX_SIZE, MIN_SIZE},
@@ -40,6 +40,8 @@ struct App {
     windows: Vec<Window>,
     resident: Resident,
     last: HWND,
+    last_light: HWND,
+    light_checkpointed: bool,
     prefs: Settings,
     saved: Settings,
     session_file: PathBuf,
@@ -48,78 +50,39 @@ struct App {
 }
 
 impl App {
+    fn new(resident: Resident, prefs: Settings, session_file: PathBuf) -> Self {
+        Self {
+            windows: Vec::new(),
+            resident,
+            last: null_mut(),
+            last_light: null_mut(),
+            light_checkpointed: false,
+            prefs,
+            saved: prefs,
+            session_file,
+            running: true,
+            checking: None,
+        }
+    }
+
     fn start(mut resident: Resident, launch: Launch) -> io::Result<()> {
         edit::load_library()?;
         frame::register()?;
         let prefs = Settings::load();
         resident.set_tray(prefs.background);
-        let mut app = Self {
-            windows: Vec::new(),
-            resident,
-            last: null_mut(),
-            prefs,
-            saved: prefs,
-            session_file: session::path()?,
-            running: true,
-            checking: None,
-        };
-        let mut missing = Vec::new();
-        match session::load(&app.session_file, prefs) {
-            Ok((window, skipped)) => {
-                missing = skipped;
-                if let Some(w) = window {
-                    app.last = w.hwnd();
-                    app.windows.push(w);
-                    if launch.window {
-                        app.show(0);
-                    }
-                }
-            }
-            Err(error) => {
-                // Keep an unreadable snapshot for recovery; never overwrite it.
-                let backup = app.session_file.with_extension(format!(
-                    "unreadable-{}-{}",
-                    std::process::id(),
-                    unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
-                ));
-                if backup.exists() {
-                    return Err(error);
-                }
-                std::fs::rename(&app.session_file, &backup)?;
-                dialog::error(
-                    null_mut(),
-                    format!(
-                        "이전 탭을 복원하지 못했습니다. 복원 파일을 보관했습니다.\n{}\n{error}",
-                        backup.display()
-                    ),
-                );
-            }
-        }
-        if app.windows.is_empty()
+        let mut app = Self::new(resident, prefs, session::path()?);
+        let hidden = launch.mode == Mode::Light
+            && launch.files.is_empty()
             && app.resident.tray
             && std::env::var_os("NOTEXX_RESTART_HIDDEN").as_deref()
-                == Some(std::ffi::OsStr::new("1"))
-            && launch.files.is_empty()
-        {
-            app.new_window()?;
+                == Some(std::ffi::OsStr::new("1"));
+        if hidden {
+            if app.restore_light()?.is_none() {
+                app.new_window()?;
+            }
+            app.light_checkpointed = true;
         } else {
             app.launch(launch)?;
-        }
-        if !missing.is_empty() {
-            let names = missing
-                .iter()
-                .take(8)
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join("\n");
-            dialog::message(
-                app.last,
-                &format!(
-                    "저장된 파일 {}개를 다시 열지 못했습니다.\n\n{names}",
-                    missing.len()
-                ),
-                MB_ICONINFORMATION,
-            );
         }
         unsafe {
             SetTimer(app.resident.hwnd, 901, 30000, None);
@@ -159,44 +122,148 @@ impl App {
     fn recent(&self) -> usize {
         self.index(self.last).unwrap_or(0)
     }
+    fn recent_light(&self) -> Option<usize> {
+        self.index(self.last_light)
+            .filter(|&i| self.windows[i].mode() == Mode::Light)
+            .or_else(|| self.windows.iter().rposition(|w| w.mode() == Mode::Light))
+    }
+    fn sole_light(&self) -> Option<usize> {
+        let mut indices = self
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.mode() == Mode::Light);
+        let (i, _) = indices.next()?;
+        indices.next().is_none().then_some(i)
+    }
+    fn activated(&mut self, i: usize) {
+        let w = &self.windows[i];
+        self.last = w.hwnd();
+        if w.mode() == Mode::Light {
+            self.last_light = self.last;
+        }
+    }
     fn show(&mut self, i: usize) {
-        self.last = self.windows[i].hwnd();
+        self.activated(i);
         self.windows[i].frame.show();
+    }
+    fn push(&mut self, window: Window) -> usize {
+        let i = self.windows.len();
+        self.windows.push(window);
+        self.activated(i);
+        i
     }
     fn new_window(&mut self) -> io::Result<usize> {
         let window = Window::new(self.prefs, self.windows.len())?;
-        let i = self.windows.len();
-        self.last = window.hwnd();
-        self.windows.push(window);
-        Ok(i)
+        Ok(self.push(window))
     }
+
+    // Defer session I/O until a Light window is actually requested. A Pro-only
+    // launch must neither open nor overwrite a previous Light recovery file.
+    fn restore_light(&mut self) -> io::Result<Option<usize>> {
+        if let Some(i) = self.recent_light() {
+            return Ok(Some(i));
+        }
+        let (restored, missing) = match session::load(&self.session_file, self.prefs) {
+            Ok(result) => result,
+            Err(error) => {
+                let backup = self.session_file.with_extension(format!(
+                    "unreadable-{}-{}",
+                    std::process::id(),
+                    unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
+                ));
+                if backup.exists() {
+                    return Err(error);
+                }
+                std::fs::rename(&self.session_file, &backup)?;
+                dialog::error(
+                    self.last,
+                    format!(
+                        "이전 탭을 복원하지 못했습니다. 복원 파일을 보관했습니다.\n{}\n{error}",
+                        backup.display()
+                    ),
+                );
+                return Ok(None);
+            }
+        };
+        if !missing.is_empty() {
+            let names = missing
+                .iter()
+                .take(8)
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            dialog::message(
+                self.last,
+                &format!(
+                    "저장된 파일 {}개를 다시 열지 못했습니다.\n\n{names}",
+                    missing.len()
+                ),
+                MB_ICONINFORMATION,
+            );
+        }
+        Ok(restored.map(|w| self.push(w)))
+    }
+
+    fn pro_window(&mut self) -> io::Result<usize> {
+        if let Some(i) = self.windows.iter().position(|w| w.mode() == Mode::Pro) {
+            return Ok(i);
+        }
+        let data = self
+            .session_file
+            .parent()
+            .ok_or_else(|| io::Error::other("노트북 경로를 찾을 수 없습니다."))?;
+        let window = Window::new_pro(self.prefs, self.windows.len(), data)?;
+        Ok(self.push(window))
+    }
+
     fn launch(&mut self, launch: Launch) -> io::Result<()> {
-        let visible = self.windows.iter().any(|w| w.frame.visible());
-        let new = self.windows.is_empty() || launch.wants_new_window(visible);
-        let i = if new {
-            self.new_window()?
+        let i = if launch.mode == Mode::Pro {
+            self.pro_window()?
         } else {
-            self.recent()
+            let existing = self.restore_light()?;
+            let visible = self
+                .windows
+                .iter()
+                .any(|w| w.mode() == Mode::Light && w.frame.visible());
+            match existing {
+                Some(i) if !launch.wants_new_window(visible) => {
+                    if launch.tab && launch.files.is_empty() {
+                        self.windows[i].blank()?;
+                    }
+                    i
+                }
+                Some(i) => {
+                    if !visible {
+                        self.show(i);
+                    }
+                    self.new_window()?
+                }
+                None => self.new_window()?,
+            }
         };
         if launch.files.is_empty() {
-            if !new && launch.tab {
-                self.windows[i].blank()?;
-            }
             self.show(i);
         } else {
             self.open_files(i, launch.files, launch.window)?;
         }
-        self.update_dirty();
+        self.update_dirty(launch.mode);
         Ok(())
     }
     fn open_files(&mut self, i: usize, files: Vec<PathBuf>, separate: bool) -> io::Result<()> {
         let mut show = i;
+        let mode = self.windows[i].mode();
+        if mode == Mode::Pro {
+            self.show(i);
+        }
         for path in files {
             let opened = self
                 .windows
                 .iter()
                 .enumerate()
-                .filter(|(idx, _)| !separate || *idx == i)
+                .filter(|(idx, w)| {
+                    mode == Mode::Light && w.mode() == Mode::Light && (!separate || *idx == i)
+                })
                 .find_map(|(j, w)| w.path_index(&path).map(|tab| (j, tab)));
             if let Some((j, tab)) = opened {
                 self.windows[j].select(tab)?;
@@ -215,31 +282,45 @@ impl App {
         self.show(show);
         Ok(())
     }
-    fn update_dirty(&self) {
+    fn unprotected_window(&self) -> Option<usize> {
+        self.windows
+            .iter()
+            .position(|w| (w.mode() == Mode::Pro || !self.light_checkpointed) && w.dirty())
+    }
+    fn update_dirty(&mut self, source: Mode) {
         if !self.running {
             return;
         }
-        UNSAVED.set(self.windows.iter().any(Window::dirty));
-        unsafe {
-            if self.windows.len() == 1 {
-                SetTimer(self.resident.hwnd, shell::SESSION_TIMER, 2000, None);
-            } else {
-                KillTimer(self.resident.hwnd, shell::SESSION_TIMER);
+        // Editing a Pro note must never postpone or invalidate a Light snapshot.
+        if source == Mode::Light {
+            self.light_checkpointed = false;
+            unsafe {
+                if self.sole_light().is_some() {
+                    SetTimer(self.resident.hwnd, shell::SESSION_TIMER, 2000, None);
+                } else {
+                    KillTimer(self.resident.hwnd, shell::SESSION_TIMER);
+                }
             }
         }
+        UNSAVED.set(self.unprotected_window().is_some());
     }
-    fn checkpoint(&self, i: usize) -> io::Result<()> {
+    fn checkpoint(&mut self, i: usize) -> io::Result<()> {
         session::checkpoint(&self.session_file, &self.windows[i])?;
-        if self.windows.len() == 1 {
-            UNSAVED.set(false);
-        }
+        self.light_checkpointed = true;
+        UNSAVED.set(self.unprotected_window().is_some());
         Ok(())
     }
-    fn prepare_exit(&mut self, last: usize) -> io::Result<bool> {
-        if !session::prepare_exit(&self.session_file, &mut self.windows, last)? {
+    fn prepare_exit(&mut self) -> io::Result<bool> {
+        let light = self.recent_light();
+        if !session::prepare_exit(&self.session_file, &mut self.windows, light)? {
             return Ok(false);
         }
-        self.windows[last].remember_size(&mut self.prefs);
+        if let Some(i) = light {
+            self.windows[i].remember_size(&mut self.prefs);
+        }
+        if let Some(w) = self.windows.iter().find(|w| w.mode() == Mode::Pro) {
+            w.remember_size(&mut self.prefs);
+        }
         Ok(true)
     }
     fn persist(&mut self) -> io::Result<()> {
@@ -279,15 +360,17 @@ impl App {
                     }
                 }
                 Event::SaveSession => {
-                    if self.windows.len() == 1 && self.checkpoint(0).is_err() {
-                        self.windows[0]
-                            .frame
-                            .notice("탭 복원용 사본을 저장하지 못했습니다. 파일로 저장해 주세요.");
+                    if let Some(i) = self.sole_light() {
+                        if self.checkpoint(i).is_err() {
+                            self.windows[i].frame.notice(
+                                "탭 복원용 사본을 저장하지 못했습니다. 파일로 저장해 주세요.",
+                            );
+                        }
                     }
                     return Ok(());
                 }
                 Event::SessionBlocked => {
-                    if let Some(i) = self.windows.iter().position(Window::dirty) {
+                    if let Some(i) = self.unprotected_window() {
                         self.show(i);
                         dialog::message(self.last,"저장하지 않은 문서가 있습니다. 종료하기 전에 변경 사항을 저장해 주세요.",MB_ICONINFORMATION);
                     }
@@ -295,28 +378,58 @@ impl App {
                 Event::Command(cmd) => self.command(self.recent(), cmd)?,
                 Event::TrayMenu => {
                     if let Some(cmd) = dialog::tray(hwnd, self.prefs.theme.dark()) {
-                        self.command(self.recent(), cmd)?;
+                        match cmd {
+                            Cmd::OpenPro => self.launch(Launch {
+                                mode: Mode::Pro,
+                                ..Default::default()
+                            })?,
+                            Cmd::New => self.launch(Launch {
+                                tab: true,
+                                ..Default::default()
+                            })?,
+                            _ => self.command(self.recent(), cmd)?,
+                        }
                     }
                 }
                 _ => (),
             }
-            self.update_dirty();
             return Ok(());
         }
         let Some(i) = self.index(hwnd) else {
             return Ok(());
         };
         let window = &self.windows[i];
+        let mode = window.mode();
         match event {
             Event::SaveZoom => self.persist()?,
-            Event::Activated => self.last = hwnd,
+            Event::Activated => self.activated(i),
+            Event::SaveNote => {
+                self.windows[i].autosave();
+                self.update_dirty(mode);
+            }
+            Event::FilterChanged => self.windows[i].filter_changed(),
+            Event::LibraryMenu(action, pt) if window.mode() == Mode::Pro => {
+                if self.windows[i].select_library_item(action)? {
+                    let kind = if matches!(action, Lib::Book(_)) {
+                        Menu::Book
+                    } else {
+                        Menu::Note
+                    };
+                    let w = &self.windows[i];
+                    let d = w.frame.screen.borrow().clone();
+                    if let Some(cmd) = dialog::menu(hwnd, pt, kind, &d, w.source(), false) {
+                        event::invoke(hwnd, cmd);
+                    }
+                }
+                self.update_dirty(mode);
+            }
             Event::Content(child) => {
                 window.content_changed(child);
-                self.update_dirty();
+                self.update_dirty(mode);
             }
             Event::PreviewClick(pt) => {
                 window.toggle_task(pt)?;
-                self.update_dirty();
+                self.update_dirty(mode);
             }
             Event::Cursor => window.status(),
             Event::FieldChanged => {
@@ -327,7 +440,7 @@ impl App {
             Event::Resized | Event::RefreshPreview => window.render(false)?,
             Event::Files(paths) => {
                 self.open_files(i, paths, false)?;
-                self.update_dirty();
+                self.update_dirty(mode);
             }
             Event::Command(cmd @ (Cmd::Zoom(_) | Cmd::ZoomTo(_))) => {
                 let next = match cmd {
@@ -351,9 +464,11 @@ impl App {
             }
             Event::Command(cmd) => {
                 self.command(i, cmd)?;
-                self.update_dirty();
+                if !matches!(cmd, Cmd::OpenPro | Cmd::CopyToPro | Cmd::NewWindow) {
+                    self.update_dirty(mode);
+                }
             }
-            Event::TabMenu(tab, _) if tab >= window.count() => (),
+            Event::TabMenu(tab, _) if window.mode() == Mode::Pro || tab >= window.count() => (),
             Event::TabMenu(tab, pt) => {
                 self.windows[i].select(tab)?;
                 if let Some(cmd) = dialog::tab(
@@ -367,13 +482,13 @@ impl App {
             }
             Event::Context(pt) => {
                 let (ed, ro) = window.target();
-                if let Some(cmd) = dialog::context(hwnd, pt, ed, ro, self.prefs.theme.dark()) {
+                if let Some(cmd) =
+                    dialog::context(hwnd, pt, ed, ro, self.prefs.theme.dark(), window.mode())
+                {
                     event::invoke(hwnd, cmd);
                 }
             }
-            Event::FieldMenu(field, pt)
-                if field == window.frame.query || field == window.frame.replacement =>
-            {
+            Event::FieldMenu(field, pt) if window.frame.is_field(field) => {
                 let dark = window.frame.screen.borrow().dark;
                 dialog::field_context(hwnd, pt, field, dark);
             }
@@ -383,6 +498,10 @@ impl App {
     }
 
     fn command(&mut self, i: usize, cmd: Cmd) -> io::Result<()> {
+        let mode = self.windows[i].mode();
+        if !cmd.allowed(mode) || (cmd.needs_document() && !self.windows[i].has_document()) {
+            return Ok(());
+        }
         let hwnd = self.windows[i].hwnd();
         let frame = &self.windows[i].frame;
         if frame.focus.get().is_some() && !self.windows[i].panel() {
@@ -393,9 +512,19 @@ impl App {
         }
         match cmd {
             Cmd::Reopen => self.show(i),
-            Cmd::NewWindow => {
-                let j = self.new_window()?;
+            Cmd::NewWindow => self.launch(Launch {
+                window: self.recent_light().is_some(),
+                ..Default::default()
+            })?,
+            Cmd::OpenPro => self.launch(Launch {
+                mode: Mode::Pro,
+                ..Default::default()
+            })?,
+            Cmd::CopyToPro => {
+                let (title, text) = self.windows[i].note_copy()?;
+                let j = self.pro_window()?;
                 self.show(j);
+                self.windows[j].copy_into_book(&title, &text)?;
             }
             Cmd::Detach => {
                 if self.windows[i].count() > 1 {
@@ -410,12 +539,19 @@ impl App {
                 self.show(i);
             }
             Cmd::Open => {
-                let files = dialog::open(hwnd)?;
+                let files = dialog::open(hwnd, mode)?;
                 if !files.is_empty() {
                     self.open_files(i, files, false)?;
                 }
             }
             Cmd::CloseWindow => self.close_window(i)?,
+            Cmd::Close if mode == Mode::Pro => {
+                if self.windows[i].panel() {
+                    self.windows[i].toggle_panel()?;
+                } else {
+                    self.close_window(i)?;
+                }
+            }
             Cmd::CloseTab(_) | Cmd::Close => {
                 let idx = if let Cmd::CloseTab(pos) = cmd {
                     pos
@@ -427,7 +563,7 @@ impl App {
                 }
             }
             Cmd::Quit => {
-                if !self.prepare_exit(i)? {
+                if !self.prepare_exit()? {
                     return Ok(());
                 }
                 if let Err(e) = self.persist() {
@@ -553,9 +689,9 @@ impl App {
         let last = self.recent();
         if !silent {
             self.show(last);
-            if !dialog::confirm(owner,&format!("NoteXX {version} 업데이트를 설치할까요?\n\n열린 창을 닫고 MSI 패키지를 설치한 뒤 다시 시작합니다. 현재 창의 탭은 다시 열립니다. 다른 창의 변경 사항은 저장 여부를 묻습니다.")){return Ok(())}
+            if !dialog::confirm(owner,&format!("NoteXX {version} 업데이트를 설치할까요?\n\n열린 창을 닫고 MSI 패키지를 설치한 뒤 다시 시작합니다. Pro 노트를 저장하고 마지막 Light 창의 탭을 복원합니다. 다른 Light 창의 변경 사항은 저장 여부를 묻습니다.")){return Ok(())}
         }
-        if !self.prepare_exit(last)? {
+        if !self.prepare_exit()? {
             return Ok(());
         }
         self.persist()?;
@@ -565,18 +701,25 @@ impl App {
     }
     fn close_window(&mut self, i: usize) -> io::Result<()> {
         let last = self.windows.len() == 1;
+        let light_session = self.sole_light() == Some(i);
+        if light_session {
+            self.checkpoint(i)?;
+        } else if !self.windows[i].confirm_all()? {
+            return Ok(());
+        }
+        let window = &self.windows[i];
+        let hwnd = window.hwnd();
+        if light_session || window.mode() == Mode::Pro {
+            window.remember_size(&mut self.prefs);
+            if let Err(e) = self.persist() {
+                dialog::error(hwnd, e);
+            }
+        }
         if last && self.prefs.background {
             self.resident.set_tray(true);
             if self.resident.tray {
-                self.checkpoint(i)?;
-                let window = &self.windows[i];
-                if window.panel() {
-                    window.toggle_panel()?;
-                }
-                window.remember_size(&mut self.prefs);
-                let hwnd = window.hwnd();
-                if let Err(e) = self.persist() {
-                    dialog::error(hwnd, e);
+                if self.windows[i].panel() {
+                    self.windows[i].toggle_panel()?;
                 }
                 unsafe {
                     ShowWindow(hwnd, SW_HIDE);
@@ -585,18 +728,16 @@ impl App {
             }
         }
         if last {
-            self.checkpoint(i)?;
-            self.windows[i].remember_size(&mut self.prefs);
-            if let Err(e) = self.persist() {
-                dialog::error(self.windows[i].hwnd(), e);
-            }
             self.running = false;
         } else {
-            if !self.windows[i].confirm_all()? {
-                return Ok(());
-            }
             self.windows.remove(i);
-            self.show(self.windows.len() - 1);
+            if let Some(j) = self.windows.iter().rposition(|w| w.frame.visible()) {
+                self.show(j);
+            } else if !self.resident.tray {
+                self.show(self.windows.len() - 1);
+            } else {
+                self.activated(self.windows.len() - 1);
+            }
         }
         Ok(())
     }
@@ -659,8 +800,13 @@ impl App {
         let f = &w.frame;
         let down = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
         let (ctrl, alt, shift) = (down(VK_CONTROL), down(VK_MENU), down(VK_SHIFT));
-        let send = |cmd| {
-            event::invoke(hwnd, cmd);
+        let pro = w.mode() == Mode::Pro;
+        let send = |cmd: Cmd| {
+            // Consume blocked chords too. Rich Edit has built-in formatting
+            // shortcuts that should never run in the Light editor.
+            if cmd.allowed(w.mode()) {
+                event::invoke(hwnd, cmd);
+            }
             true
         };
         if msg.message == WM_MOUSEWHEEL {
@@ -675,7 +821,7 @@ impl App {
             return false;
         }
         let key = msg.wParam as u16;
-        let field = msg.hwnd == f.query || msg.hwnd == f.replacement;
+        let field = f.is_field(msg.hwnd);
         let panel = w.panel();
         if key == VK_F6 {
             if f.focus.get().is_some() && !panel {
@@ -709,8 +855,13 @@ impl App {
                 }
                 VK_Q if !shift => return send(Cmd::CloseWindow),
                 VK_T => return send(Cmd::New),
+                VK_N if pro && shift => return send(Cmd::Library(Lib::NewBook)),
+                VK_N if pro => return send(Cmd::Library(Lib::NewNote)),
                 VK_N => return send(Cmd::NewWindow),
+                VK_M if pro && shift && !panel => return send(Cmd::Show(Menu::Move)),
                 VK_M if shift && !panel && w.count() > 1 => return send(Cmd::Detach),
+                VK_O if shift => return send(if pro { Cmd::NewWindow } else { Cmd::OpenPro }),
+                VK_F if pro && shift => return send(Cmd::Library(Lib::Filter)),
                 VK_O => return send(Cmd::Open),
                 VK_TAB => return send(Cmd::Cycle(shift)),
                 VK_OEM_COMMA => return send(Cmd::Panel),
@@ -728,6 +879,51 @@ impl App {
                 }
                 _ => false,
             };
+        }
+        if let Some(s) = &f.sidebar {
+            if !ctrl && !alt {
+                match key {
+                    VK_F2 if msg.hwnd == s.books => return send(Cmd::Library(Lib::RenameBook)),
+                    VK_F2 => return send(Cmd::Library(Lib::RenameNote)),
+                    VK_F5 => return send(Cmd::Library(Lib::Refresh)),
+                    VK_ESCAPE if s.contains(msg.hwnd) => {
+                        return send(Cmd::Library(Lib::ClearFilter))
+                    }
+                    VK_RETURN | VK_DOWN if msg.hwnd == s.filter => {
+                        if f.screen
+                            .borrow()
+                            .pro
+                            .as_ref()
+                            .is_some_and(|p| !p.notes.is_empty())
+                        {
+                            return send(Cmd::Library(Lib::Note(0)));
+                        }
+                        return true;
+                    }
+                    VK_RETURN if s.is_list(msg.hwnd) => {
+                        f.focus_body();
+                        return true;
+                    }
+                    VK_TAB if s.contains(msg.hwnd) => {
+                        let target = match (msg.hwnd, shift) {
+                            (h, false) if h == s.books => s.filter,
+                            (h, true) if h == s.filter => s.books,
+                            (h, false) if h == s.filter => s.notes,
+                            (h, true) if h == s.notes => s.filter,
+                            _ => std::ptr::null_mut(),
+                        };
+                        if !target.is_null() && unsafe { IsWindowVisible(target) != 0 } {
+                            unsafe {
+                                SetFocus(target);
+                            }
+                        } else {
+                            f.focus_body();
+                        }
+                        return true;
+                    }
+                    _ => (),
+                }
+            }
         }
         if ctrl && !alt {
             let cmd = match key {
@@ -747,6 +943,7 @@ impl App {
                 VK_ADD | VK_OEM_PLUS => Cmd::Zoom(10),
                 VK_SUBTRACT | VK_OEM_MINUS => Cmd::Zoom(-10),
                 _ if field => return false,
+                VK_U => return true,
                 VK_V => Cmd::Paste,
                 VK_B => Cmd::Mark(Mark::Bold),
                 VK_I => Cmd::Mark(Mark::Italic),
@@ -784,5 +981,61 @@ impl App {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{notebook::tests::Scratch, window::tests::init_ui};
+
+    #[test]
+    fn pro_is_unique_and_does_not_steal_the_most_recent_light_target_or_snapshot() {
+        let _guard = edit::test_ui();
+        init_ui();
+        let data = Scratch::new();
+        let path = data.0.join("session.dat");
+        let resident = Resident::acquire(&Launch::default()).unwrap().unwrap();
+        let mut app = App::new(resident, Settings::default(), path.clone());
+        let pro = app.pro_window().unwrap();
+        let pro_hwnd = app.windows[pro].hwnd();
+        assert!(!path.exists());
+        assert!(app.restore_light().unwrap().is_none());
+        let first = app.new_window().unwrap();
+        let other = app.new_window().unwrap();
+        app.activated(first);
+        app.activated(pro);
+        assert_eq!(app.recent(), pro);
+        assert_eq!(app.recent_light(), Some(first));
+        assert_eq!(app.restore_light().unwrap(), Some(first));
+        assert_eq!(app.sole_light(), None);
+        assert_eq!(app.pro_window().unwrap(), pro);
+        assert_eq!(app.windows.len(), 3);
+
+        app.windows.remove(other);
+        assert_eq!(app.sole_light(), Some(first));
+        app.windows[first].source().replace("작업 중");
+        app.update_dirty(Mode::Light);
+        assert_eq!(app.unprotected_window(), Some(first));
+        app.checkpoint(first).unwrap();
+        let snapshot = std::fs::read(&path).unwrap();
+        assert!(!UNSAVED.get());
+        app.windows[pro].copy_into_book("기록", "").unwrap();
+        app.windows[pro].source().replace("작성 중");
+        app.update_dirty(Mode::Pro);
+        assert_eq!(app.unprotected_window(), Some(pro));
+        assert!(UNSAVED.get());
+        app.process(pro_hwnd, Event::SaveNote).unwrap();
+        assert!(!UNSAVED.get());
+        assert!(app.light_checkpointed);
+        assert_eq!(std::fs::read(&path).unwrap(), snapshot);
+
+        app.windows.remove(first);
+        assert_eq!(app.sole_light(), None);
+        assert_eq!(app.recent_light(), None);
+        let restored = app.restore_light().unwrap().unwrap();
+        assert_eq!(app.windows[restored].source().text().unwrap(), "작업 중");
+        let pro = app.pro_window().unwrap();
+        assert_eq!(app.windows[pro].hwnd(), pro_hwnd);
     }
 }

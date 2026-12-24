@@ -1,5 +1,5 @@
 //! User-scoped recovery snapshots. Never write draft text to the source files.
-use super::{Settings, View, Window};
+use super::{Mode, Settings, View, Window};
 use crate::document::{self, Encoding, Eol, Format, Stamp};
 use std::{
     ffi::OsString,
@@ -84,22 +84,31 @@ fn epoch() -> SystemTime {
     SystemTime::UNIX_EPOCH - Duration::from_secs(11_644_473_600)
 }
 
-// Explicit Quit and update restart keep the invoking window last even if
-// confirming another window changes the foreground window.
-pub fn prepare_exit(path: &Path, windows: &mut [Window], last: usize) -> io::Result<bool> {
+// Only the last active Light window participates in session.dat. Pro always
+// flushes its own note, including when Quit originates from a Light window.
+pub fn prepare_exit(
+    path: &Path,
+    windows: &mut [Window],
+    last_light: Option<usize>,
+) -> io::Result<bool> {
     for (idx, w) in windows.iter_mut().enumerate() {
-        if idx != last && !w.confirm_all()? {
+        if Some(idx) != last_light && !w.confirm_all()? {
             return Ok(false);
         }
     }
-    checkpoint(path, &windows[last])?;
+    if let Some(i) = last_light {
+        checkpoint(path, &windows[i])?;
+    }
     Ok(true)
 }
 pub fn checkpoint(path: &Path, w: &Window) -> io::Result<()> {
     save(path,w).map_err(|e|io::Error::other(format!("탭 복원용 사본을 저장하지 못했습니다. 문서를 파일로 저장하거나 저장 공간을 확인해 주세요.\n{e}")))
 }
 fn save(path: &Path, w: &Window) -> io::Result<()> {
-    if w.empty_session() && w.view() == View::Write && !w.tabs[0].markdown {
+    if w.mode() != Mode::Light {
+        return Ok(());
+    }
+    if w.empty_session() {
         return match fs::remove_file(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,
@@ -120,7 +129,8 @@ fn save(path: &Path, w: &Window) -> io::Result<()> {
             .collect();
         put(&mut out, &name)?;
         let draft = t.dirty();
-        out.extend([t.markdown as u8, t.view as u8, draft as u8]);
+        let md = t.path.as_deref().is_some_and(document::is_markdown);
+        out.extend([md as u8, View::Write as u8, draft as u8]);
         let sel = t.edit.selection();
         for pos in [
             sel.start,
@@ -192,14 +202,15 @@ impl<'a> Reader<'a> {
             }
             Some(p)
         };
-        let markdown = self.choice(&[false, true])?;
-        let view = self.choice(&MODES)?;
+        // Validate legacy presentation flags, then restore the original text in Light.
+        self.choice(&[false, true])?;
+        self.choice(&MODES)?;
         let draft = self.choice(&[false, true])?;
         let start = self.number()?;
         let end = self.number()?;
         let top = self.number()?;
         let read = self.number()?;
-        let mut t = if draft {
+        let t = if draft {
             let stamp = if self.choice(&[false, true])? {
                 let secs = self.long()?;
                 let nanos = self.number()? as u32;
@@ -252,8 +263,6 @@ impl<'a> Reader<'a> {
         };
         let len = t.edit.len() as usize;
         t.edit.select(start.min(len) as i32, end.min(len) as i32);
-        t.markdown = markdown;
-        t.view = view;
         t.source_position.set(top as i32);
         t.read_position.set(read as i32);
         Ok(Some(t))
@@ -270,7 +279,7 @@ pub fn load(path: &Path, cfg: Settings) -> io::Result<(Option<Window>, Vec<PathB
     drop(encrypted);
     let mut reader = Reader(data.strip_prefix(MAGIC).ok_or_else(invalid)?);
     let active = reader.number()?;
-    let mut w = Window::empty(cfg, 0)?;
+    let mut w = Window::empty(cfg, 0, None)?;
     let mut missing = Vec::new();
     let mut selected = 0;
     let mut count = 0;
@@ -296,7 +305,76 @@ pub fn load(path: &Path, cfg: Settings) -> io::Result<(Option<Window>, Vec<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::window::tests::test_window;
+    use crate::window::tests::{test_pro, test_window};
+
+    #[test]
+    fn old_markdown_drafts_recover_as_plain_light_tabs_with_selection() {
+        let _guard = crate::edit::test_ui();
+        let data = crate::notebook::tests::Scratch::new();
+        let path = data.0.join("session.dat");
+        let light = test_window();
+        light.source().replace("# 이전 초안\r**본문**");
+        light.source().select(2, 7);
+        save(&path, &light).unwrap();
+        let mut snapshot = protect(&fs::read(&path).unwrap(), false).unwrap();
+        // A v1 untitled draft has a u32 active index and a zero-length path.
+        let flags = MAGIC.len() + 8;
+        for view in [View::Split, View::Styled, View::Preview] {
+            snapshot[flags] = 1;
+            snapshot[flags + 1] = view as u8;
+            fs::write(&path, protect(&snapshot, true).unwrap()).unwrap();
+            let (w, missing) = load(&path, Settings::default()).unwrap();
+            let w = w.unwrap();
+            assert!(missing.is_empty());
+            assert_eq!(w.mode(), Mode::Light);
+            assert_eq!(w.view(), View::Write);
+            assert!(w.frame.preview.get().is_null());
+            assert!(w.dirty());
+            assert_eq!(w.source().selection(), light.source().selection());
+            assert_eq!(w.source().text().unwrap(), "# 이전 초안\r**본문**");
+        }
+    }
+
+    #[test]
+    fn quitting_pro_alone_never_replaces_a_light_snapshot() {
+        let _guard = crate::edit::test_ui();
+        let (data, pro) = test_pro();
+        let path = data.0.join("session.dat");
+        let light = test_window();
+        light.source().replace("Light 초안");
+        checkpoint(&path, &light).unwrap();
+        let before = fs::read(&path).unwrap();
+        let note = pro.tabs[0].path.clone().unwrap();
+        pro.source().replace("# Pro 본문");
+        assert!(prepare_exit(&path, &mut [pro], None).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read_to_string(note).unwrap(), "# Pro 본문");
+    }
+
+    #[test]
+    fn mixed_windows_save_the_note_and_only_the_last_light_drafts_in_either_order() {
+        let _guard = crate::edit::test_ui();
+        for light_index in [0, 1] {
+            let (data, pro) = test_pro();
+            let path = data.0.join("session.dat");
+            let note = pro.tabs[0].path.clone().unwrap();
+            let mut light = test_window();
+            light.source().replace("첫 탭");
+            light.blank().unwrap();
+            light.source().replace("마지막 탭");
+            pro.source().replace("# 저장할 노트");
+            let mut windows = [light, pro, test_window()];
+            windows.swap(0, light_index);
+            assert!(prepare_exit(&path, &mut windows, Some(light_index)).unwrap());
+            assert_eq!(fs::read_to_string(note).unwrap(), "# 저장할 노트");
+            let (w, missing) = load(&path, Settings::default()).unwrap();
+            let w = w.unwrap();
+            assert!(missing.is_empty());
+            assert_eq!(w.count(), 2);
+            assert_eq!(w.tabs[0].edit.text().unwrap(), "첫 탭");
+            assert_eq!(w.source().text().unwrap(), "마지막 탭");
+        }
+    }
 
     #[test]
     fn only_invoking_window_survives_quit_and_failed_checkpoint_keeps_tabs() {
@@ -308,9 +386,9 @@ mod tests {
         windows[0].blank().unwrap();
         windows[1].source().replace("마지막 창");
         windows[2].blank().unwrap();
-        assert!(prepare_exit(&dir, &mut windows, 1).is_err());
+        assert!(prepare_exit(&dir, &mut windows, Some(1)).is_err());
         assert_eq!(windows[1].source().text().unwrap(), "마지막 창");
-        assert!(prepare_exit(&path, &mut windows, 1).unwrap());
+        assert!(prepare_exit(&path, &mut windows, Some(1)).unwrap());
         drop(windows);
         let (restored, missing) = load(&path, Settings::default()).unwrap();
         let w = restored.unwrap();
@@ -337,10 +415,8 @@ mod tests {
         window.blank().unwrap();
         window.source().replace("# 임시 메모 📎\r\r**초안**");
         window.source().select(2, 7);
-        window.set_view(View::Styled).unwrap();
         window.open(edited.clone()).unwrap();
         window.source().replace("수정 ");
-        window.set_view(View::Split).unwrap();
         let original = window.tabs[2].stamp;
         window.blank().unwrap();
         window.select(1).unwrap();
@@ -357,14 +433,14 @@ mod tests {
         assert!(missing.is_empty());
         assert_eq!(w.count(), 4);
         assert_eq!(w.current(), 1);
-        assert_eq!(w.view(), View::Styled);
+        assert_eq!(w.view(), View::Write);
         assert_eq!(w.source().selected().unwrap(), "임시 메모");
         assert_eq!(w.source().text().unwrap(), "# 임시 메모 📎\r\r**초안**");
-        assert!(w.tabs[1].dirty() && w.tabs[1].markdown);
+        assert!(w.tabs[1].dirty());
         assert!(!w.tabs[0].dirty() && !w.tabs[3].dirty());
         assert_eq!(w.tabs[0].edit.text().unwrap(), "변경된 원본");
         w.select(2).unwrap();
-        assert_eq!(w.view(), View::Split);
+        assert_eq!(w.view(), View::Write);
         assert!(w.tabs[2].dirty());
         assert_eq!(w.tabs[2].stamp, original);
         assert_eq!(w.tabs[2].format.eol_name(), "혼합");

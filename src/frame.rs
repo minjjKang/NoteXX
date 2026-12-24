@@ -1,7 +1,8 @@
 //! Win32 frame and chrome. Drawing and synchronous hit testing only use a
 //! presentation snapshot. Commands that touch documents are dispatched later.
+mod sidebar;
 use crate::{
-    command::{Cmd, View},
+    command::{Cmd, Menu, Mode, View},
     document::wide,
     edit::{self, Edit},
     event::{invoke, queue, Event},
@@ -10,6 +11,7 @@ use crate::{
     settings::Settings,
     shell,
 };
+use sidebar::Sidebar;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -38,6 +40,7 @@ const CLASS: *const u16 = w!("NoteXX.Editor.1");
 const PREVIEW_TIMER: usize = 1;
 const NOTICE_TIMER: usize = 2;
 const RESIZE_TIMER: usize = 3;
+const NOTE_TIMER: usize = 4;
 thread_local! {
     static FRAMES:RefCell<HashMap<HWND,Rc<Frame>>>=RefCell::new(HashMap::new());
 }
@@ -79,6 +82,7 @@ pub struct Frame {
     overlay: HWND,
     pub query: HWND,
     pub replacement: HWND,
+    pub sidebar: Option<Sidebar>,
     tips: HWND,
     tools: RefCell<Vec<(Vec<u16>, TTTOOLINFOW)>>,
     hover: Cell<Option<Cmd>>,
@@ -87,17 +91,21 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn new(cfg: Settings, offset: usize) -> io::Result<Rc<Self>> {
+    pub fn new(cfg: Settings, offset: usize, mode: Mode) -> io::Result<Rc<Self>> {
         unsafe {
             let scale = Scale(GetDpiForSystem() as i32);
             let mut area = RECT::default();
             SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
+            let (width, height) = match mode {
+                Mode::Light => (cfg.width, cfg.height),
+                Mode::Pro => (cfg.pro_width, cfg.pro_height),
+            };
             let w = scale
-                .px(cfg.width)
+                .px(width)
                 .min(area.right - area.left - scale.px(28))
                 .max(scale.px(500));
             let h = scale
-                .px(cfg.height)
+                .px(height)
                 .min(area.bottom - area.top - scale.px(28))
                 .max(scale.px(330));
             let shift = scale.px(28) * (offset % 6) as i32;
@@ -168,6 +176,19 @@ impl Frame {
                 DestroyWindow(hwnd);
                 return Err(error);
             }
+            let sidebar = if mode == Mode::Pro {
+                let bar = match Sidebar::create(hwnd, field("모든 노트 제목 검색")) {
+                    Ok(bar) => bar,
+                    Err(e) => {
+                        DestroyWindow(hwnd);
+                        return Err(e);
+                    }
+                };
+                bar.resize(&fonts, scale);
+                Some(bar)
+            } else {
+                None
+            };
             let tips = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 TOOLTIPS_CLASSW,
@@ -190,6 +211,7 @@ impl Frame {
                 hwnd,
                 screen: RefCell::new(Display {
                     settings: cfg,
+                    pro: sidebar.as_ref().map(|_| Default::default()),
                     dark: cfg.theme.dark(),
                     split: 500,
                     ..Default::default()
@@ -204,6 +226,7 @@ impl Frame {
                 overlay,
                 query,
                 replacement,
+                sidebar,
                 tips,
                 tools: RefCell::default(),
                 hover: Cell::new(None),
@@ -242,7 +265,11 @@ impl Frame {
             } else {
                 w!("Explorer")
             };
-            for h in [self.query, self.replacement, self.tips] {
+            for h in [self.query, self.replacement, self.tips].into_iter().chain(
+                self.sidebar
+                    .iter()
+                    .flat_map(|s| [s.books, s.notes, s.filter]),
+            ) {
                 if !h.is_null() {
                     SetWindowTheme(h, theme, null());
                     InvalidateRect(h, null(), 1);
@@ -270,7 +297,7 @@ impl Frame {
         self.focus.set(None);
         let dest = {
             let d = self.screen.borrow();
-            if d.panel {
+            if d.panel || !d.has_document() {
                 self.hwnd
             } else if d.view == View::Preview {
                 self.preview.get()
@@ -310,6 +337,25 @@ impl Frame {
         unsafe {
             SetTimer(self.hwnd, NOTICE_TIMER, 2300, None);
         }
+    }
+    pub fn note_changed(&self, dirty: bool) {
+        self.invalidate_rect(self.layout.borrow().panes.heading);
+        if self.layout.borrow().panes.books.w == 0 {
+            self.status();
+        }
+        self.titlebar();
+        unsafe {
+            if dirty {
+                SetTimer(self.hwnd, NOTE_TIMER, 850, None);
+            } else {
+                KillTimer(self.hwnd, NOTE_TIMER);
+            }
+        }
+    }
+    pub fn is_field(&self, child: HWND) -> bool {
+        child == self.query
+            || child == self.replacement
+            || self.sidebar.as_ref().is_some_and(|s| child == s.filter)
     }
     pub fn preview_later(&self) {
         unsafe {
@@ -370,7 +416,13 @@ impl Frame {
                 // Rich Edit scales the formatting rectangle with EM_SETZOOM.
                 // Keep the page padding outside that coordinate system.
                 let r = if rich {
-                    let margin = if r.w < s.px(450) { s.px(17) } else { s.px(27) };
+                    let margin = if r.w < s.px(200) {
+                        s.px(8)
+                    } else if r.w < s.px(450) {
+                        s.px(17)
+                    } else {
+                        s.px(27)
+                    };
                     Rect::new(
                         r.x + margin,
                         r.y + s.px(20),
@@ -410,6 +462,39 @@ impl Frame {
                 let h = s.px(20);
                 Rect::new(r.x + s.px(left), r.mid_y() - h / 2, r.w - s.px(left + 8), h)
             };
+            if let Some(sbar) = &self.sidebar {
+                let panes = &layout.panes;
+                place(sbar.books, panes.book_list, false);
+                let empty = self
+                    .screen
+                    .borrow()
+                    .pro
+                    .as_ref()
+                    .is_none_or(|v| v.notes.is_empty());
+                place(
+                    sbar.notes,
+                    if empty {
+                        Rect::default()
+                    } else {
+                        panes.note_list
+                    },
+                    false,
+                );
+                let mut r = field(panes.filter, 30);
+                if self
+                    .screen
+                    .borrow()
+                    .pro
+                    .as_ref()
+                    .is_some_and(|v| v.filtering)
+                {
+                    r.w -= s.px(23);
+                }
+                place(sbar.filter, r, false);
+                if panes.books.w == 0 && sbar.contains(GetFocus()) {
+                    self.focus_body();
+                }
+            }
             let card = layout.overlay;
             place(self.overlay, card, false);
             if card.w > 0 {
@@ -445,6 +530,10 @@ impl Frame {
         for &(cmd, r) in layout.buttons.iter().rev() {
             let hint = match cmd {
                 Cmd::Tab(i) => d.tabs[i].hint.as_str(),
+                Cmd::NewWindow if d.pro.is_some() => "새 Light 창 (Ctrl+Shift+O)",
+                Cmd::NewWindow => "새 Light 창 (Ctrl+N)",
+                Cmd::Open => "열기 (Ctrl+O)",
+                Cmd::Save => "저장 (Ctrl+S)",
                 _ => cmd.hint(),
             };
             if hint.is_empty() {
@@ -474,7 +563,16 @@ impl Frame {
 
     pub fn menu_point(&self, cmd: Cmd) -> POINT {
         let layout = self.layout.borrow();
-        let r = layout.button(cmd).unwrap_or(layout.toolbar);
+        let r = layout
+            .button(cmd)
+            .or_else(|| match cmd {
+                Cmd::Show(Menu::Move) => layout.button(Cmd::Show(Menu::Note)),
+                Cmd::Show(Menu::Book) => layout.button(Cmd::Show(Menu::Books)),
+                Cmd::Show(Menu::Books) => layout.button(Cmd::Show(Menu::Book)),
+                Cmd::Show(Menu::Notes) => Some(layout.panes.filter),
+                _ => None,
+            })
+            .unwrap_or(layout.toolbar);
         let y = if r.y >= layout.status.y {
             r.y
         } else {
@@ -560,6 +658,9 @@ impl Frame {
         }
     }
     fn render(&self, target: HWND) {
+        self.with_paint_state(|ui| paint::paint(target, ui, target == self.overlay));
+    }
+    fn with_paint_state(&self, draw: impl FnOnce(&PaintState<'_>)) {
         let screen = self.screen.borrow();
         let layout = self.layout.borrow();
         let fonts = self.fonts.borrow();
@@ -574,8 +675,9 @@ impl Frame {
             maximized: unsafe { IsZoomed(self.hwnd) != 0 },
             query: self.query,
             replacement: self.replacement,
+            filter: self.sidebar.as_ref().map_or(null_mut(), |s| s.filter),
         };
-        paint::paint(target, &ui, target == self.overlay);
+        draw(&ui);
     }
 }
 
@@ -758,7 +860,9 @@ unsafe extern "system" fn field_proc(
     SelectObject(dc, frame.fonts.borrow().text);
     SetBkMode(dc, TRANSPARENT as i32);
     SetTextColor(dc, palette.dim);
-    let cue = if hwnd == frame.query {
+    let cue = if frame.sidebar.as_ref().is_some_and(|s| s.filter == hwnd) {
+        w!("모든 노트 제목 검색")
+    } else if hwnd == frame.query {
         w!("찾을 내용")
     } else {
         w!("바꿀 내용")
@@ -864,6 +968,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             for field in [frame.query, frame.replacement] {
                 SendMessageW(field, WM_SETFONT, fonts.text as usize, 1);
             }
+            if let Some(s) = &frame.sidebar {
+                s.resize(&fonts, frame.scale.get());
+            }
             frame.fonts.replace(fonts);
             let r = *(lp as *const RECT);
             SetWindowPos(
@@ -890,7 +997,23 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         WM_COMMAND if lp != 0 => {
             let child = lp as HWND;
             let command = (wp >> 16) as u32;
-            if child == frame.query || child == frame.replacement {
+            if let Some(s) = frame.sidebar.as_ref().filter(|s| s.is_list(child)) {
+                match command {
+                    LBN_SELCHANGE => {
+                        let i = SendMessageW(child, LB_GETCURSEL, 0, 0);
+                        if i >= 0 {
+                            invoke(hwnd, Cmd::Library(s.select_cmd(child, i as usize)));
+                        }
+                    }
+                    LBN_DBLCLK => frame.focus_body(),
+                    LBN_SETFOCUS => frame.focus.set(None),
+                    _ => (),
+                }
+            } else if frame.is_field(child) {
+                if command == EN_CHANGE && frame.sidebar.as_ref().is_some_and(|s| s.filter == child)
+                {
+                    queue(hwnd, Event::FilterChanged);
+                }
                 if command == EN_CHANGE && child == frame.query {
                     queue(hwnd, Event::FieldChanged);
                 }
@@ -919,7 +1042,30 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
-        WM_CTLCOLOREDIT if lp as HWND == frame.query || lp as HWND == frame.replacement => {
+        WM_DRAWITEM if lp != 0 && frame.sidebar.is_some() => {
+            let item = &*(lp as *const DRAWITEMSTRUCT);
+            if let Some(s) = frame.sidebar.as_ref().filter(|s| s.is_list(item.hwndItem)) {
+                frame.with_paint_state(|ui| paint::draw_row(item, ui, item.hwndItem == s.books));
+                return 1;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        WM_CTLCOLORLISTBOX if frame.sidebar.is_some() => {
+            let colors = Palette::new(frame.screen.borrow().dark);
+            let background = if frame
+                .sidebar
+                .as_ref()
+                .is_some_and(|s| s.books == lp as HWND)
+            {
+                colors.base
+            } else {
+                colors.paper
+            };
+            SetBkColor(wp as HDC, background);
+            SetDCBrushColor(wp as HDC, background);
+            return GetStockObject(DC_BRUSH) as isize;
+        }
+        WM_CTLCOLOREDIT if frame.is_field(lp as HWND) => {
             let palette = Palette::new(frame.screen.borrow().dark);
             let dc = wp as HDC;
             SetTextColor(dc, palette.ink);
@@ -931,6 +1077,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             904 => {
                 KillTimer(hwnd, 904);
                 queue(hwnd, Event::SaveZoom);
+            }
+            NOTE_TIMER => {
+                KillTimer(hwnd, wp);
+                queue(hwnd, Event::SaveNote);
             }
             PREVIEW_TIMER => {
                 KillTimer(hwnd, wp);
@@ -963,8 +1113,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             let hit = frame.layout.borrow().hit(pt.x, pt.y);
             frame.update_hover(hit);
             if frame.pressed.get() == Some(Cmd::Divider) {
-                let width = frame.layout.borrow().area.w.max(1);
-                let split = (pt.x * 1000 / width).clamp(250, 750);
+                let body = frame.layout.borrow().body;
+                let split = ((pt.x - body.x) * 1000 / body.w.max(1)).clamp(250, 750);
                 if frame.screen.borrow().split != split {
                     frame.screen.borrow_mut().split = split;
                     frame.reflow();
@@ -1044,6 +1194,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                 {
                     queue(hwnd, Event::TabMenu(i, pt));
                 }
+            } else if let Some(s) = frame.sidebar.as_ref().filter(|s| s.is_list(wp as HWND)) {
+                s.context(hwnd, wp as HWND, lp);
             } else if wp as HWND == frame.editor.get() || wp as HWND == frame.preview.get() {
                 SetFocus(wp as HWND);
                 queue(hwnd, Event::Context(context_point(wp as HWND, lp)));

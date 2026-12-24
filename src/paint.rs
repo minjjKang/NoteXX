@@ -1,3 +1,4 @@
+mod library;
 use crate::{
     command::{Cmd, Menu, Search, View},
     document::wide,
@@ -5,6 +6,7 @@ use crate::{
     markdown::Mark,
     settings::Theme,
 };
+pub use library::draw_row;
 use std::ptr::null_mut;
 use windows_sys::Win32::{
     Foundation::HWND, Graphics::Gdi::*, UI::Input::KeyboardAndMouse::GetFocus,
@@ -156,6 +158,7 @@ pub struct PaintState<'a> {
     pub snapped: bool,
     pub query: HWND,
     pub replacement: HWND,
+    pub filter: HWND,
 }
 
 struct Canvas<'a> {
@@ -322,6 +325,9 @@ impl Canvas<'_> {
         self.rect(l.area, if d.panel { c.title } else { c.paper });
         if top < l.title.bottom() {
             self.rect(l.title, c.title);
+            if let Some(pro) = &d.pro {
+                self.pro_title(pro);
+            }
         }
         if d.panel {
             self.settings();
@@ -333,19 +339,35 @@ impl Canvas<'_> {
                 }
                 self.round(l.modes, 7, c.switch);
             }
-            let body_top = l.editor.y.max(l.preview.y);
-            self.rect(Rect::new(0, body_top - 1, l.area.w, 1), c.line);
+            self.rect(Rect::new(0, l.toolbar.bottom(), l.area.w, 1), c.line);
+            if let Some(pro) = &d.pro {
+                self.library(pro);
+            }
             if bottom >= l.status.y {
                 let r = l.status;
                 self.rect(r, c.base);
                 self.rect(Rect::new(0, r.y, r.w, 1), c.line);
-                let right = l
-                    .button(Cmd::Show(Menu::Type))
-                    .or_else(|| l.button(Cmd::Show(Menu::Zoom)))
-                    .map_or(r.w, |r| r.x);
-                let left = Rect::new(p(17), r.y, right - p(22), r.h);
+                let right = l.button(Cmd::Show(Menu::Zoom)).map_or(r.w, |r| r.x);
+                let label = match &d.pro {
+                    None => "Light",
+                    Some(v) if l.panes.books.w == 0 && v.failed => "저장 실패",
+                    Some(v) if l.panes.books.w == 0 && v.dirty => "저장 대기 중",
+                    Some(_) => "Markdown",
+                };
+                let width = p(if d.pro.is_some() { 96 } else { 66 });
+                if d.has_document() {
+                    self.center(
+                        Rect::new(right - width, r.y, width, r.h),
+                        label,
+                        f.small,
+                        c.dim,
+                    );
+                }
+                let left = Rect::new(p(17), r.y, right - width - p(22), r.h);
                 if d.notice.is_empty() {
-                    let status = if r.w < p(545) {
+                    let status = if !d.has_document() {
+                        "새 노트  Ctrl+N     ·     새 노트북  Ctrl+Shift+N".into()
+                    } else if r.w < p(545) {
                         d.position.clone()
                     } else {
                         format!("{}     ·     {}", d.position, d.count)
@@ -415,7 +437,7 @@ impl Canvas<'_> {
             (
                 "\u{e916}",
                 "백그라운드에서 실행",
-                "마지막 창을 닫아도 탭을 메모리에 유지합니다.",
+                "마지막 창을 닫아도 알림 영역에서 대기합니다.",
             ),
             (
                 "\u{e756}",
@@ -709,6 +731,15 @@ impl Canvas<'_> {
                 }
             }
             Cmd::New => self.icon(r, "\u{e710}", ink),
+            Cmd::Open => self.icon(r, "\u{e838}", ink),
+            Cmd::Save => self.icon(r, "\u{e74e}", ink),
+            Cmd::NewWindow if d.pro.is_none() => self.icon(r, "\u{e78b}", ink),
+            Cmd::NewWindow
+            | Cmd::OpenPro
+            | Cmd::Library(_)
+            | Cmd::Show(Menu::Book | Menu::Note | Menu::Books | Menu::Notes) => {
+                self.library_button(cmd, r, hot, pressed)
+            }
             Cmd::Back => self.icon(r, "\u{e72b}", ink),
             Cmd::Panel => self.icon(r, "\u{e713}", ink),
             Cmd::FontReset | Cmd::CheckUpdate => {
@@ -829,11 +860,9 @@ impl Canvas<'_> {
                     );
                 }
             }
-            Cmd::Show(menu @ (Menu::Type | Menu::Encoding | Menu::Zoom | Menu::Eol)) => {
+            Cmd::Show(menu @ (Menu::Encoding | Menu::Zoom | Menu::Eol)) => {
                 let zoom;
                 let label = match menu {
-                    Menu::Type if d.tabs.get(d.active).is_some_and(|t| t.markdown) => "Markdown",
-                    Menu::Type => "일반 텍스트",
                     Menu::Encoding => d.encoding,
                     Menu::Eol => d.eol,
                     _ => {
@@ -841,16 +870,7 @@ impl Canvas<'_> {
                         &zoom
                     }
                 };
-                let has_arrow = menu == Menu::Type;
-                if has_arrow {
-                    self.small_arrow(r, c.dim);
-                }
-                self.center(
-                    Rect::new(r.x, r.y, r.w - if has_arrow { p(10) } else { 0 }, r.h),
-                    label,
-                    f.small,
-                    c.dim,
-                );
+                self.center(r, label, f.small, c.dim);
                 if !hot {
                     self.rect(Rect::new(r.x, r.y + p(7), 1, r.h - p(14)), c.line);
                 }

@@ -11,6 +11,7 @@ mod frame;
 mod images;
 mod layout;
 mod markdown;
+mod notebook;
 mod paint;
 mod popup;
 mod settings;

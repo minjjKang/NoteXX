@@ -15,7 +15,8 @@
               <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\notexx.exe" Type="string" Value="[#Editor]"/>
               <File Id="Editor" Source="$(var.Exe)" Name="NoteXX.exe"/>
               <File Id="Notices" Source="THIRD-PARTY-NOTICES.txt"/>
-              <Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="NoteXX" Target="[#Editor]" WorkingDirectory="INSTALLDIR"/>
+              <Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="NoteXX Light" Target="[#Editor]" Arguments="--light" WorkingDirectory="INSTALLDIR"/>
+              <Shortcut Id="LaunchPro" Directory="ProgramMenuFolder" Name="NoteXX Pro" Target="[#Editor]" Arguments="--pro" WorkingDirectory="INSTALLDIR"/>
               <RemoveFolder Id="RemoveApp" On="uninstall"/>
             </Component>
           </Directory>

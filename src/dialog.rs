@@ -1,5 +1,6 @@
+mod name;
 use crate::{
-    command::{Cmd, Menu, Search, View},
+    command::{Cmd, LibraryCmd as Lib, Menu, Mode, Search, View},
     document::{wide, wide_os, Encoding, Eol},
     edit::{Edit, EM_CANREDO},
     font::{self, Font, Style, MAX_SIZE, MIN_SIZE},
@@ -7,6 +8,7 @@ use crate::{
     markdown::Mark,
     popup::Popup,
 };
+pub use name::prompt;
 use std::{
     ffi::OsString,
     io,
@@ -35,7 +37,7 @@ pub fn confirm(hwnd: HWND, text: &str) -> bool {
     message(hwnd, text, MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) == IDYES
 }
 
-fn file_dialog(owner: HWND, initial: Option<(&Path, bool)>) -> io::Result<Vec<PathBuf>> {
+fn file_dialog(owner: HWND, initial: Option<&Path>, mode: Mode) -> io::Result<Vec<PathBuf>> {
     let mut buffer = vec![0u16; 65536];
     let mut info = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
@@ -51,13 +53,23 @@ fn file_dialog(owner: HWND, initial: Option<(&Path, bool)>) -> io::Result<Vec<Pa
         ..Default::default()
     };
     let filter;
-    let ok = if let Some((path, md)) = initial {
-        filter =
-            wide("텍스트 문서 (*.txt)\0*.txt\0Markdown 문서 (*.md)\0*.md\0모든 파일 (*.*)\0*.*\0");
+    let ok = if let Some(path) = initial {
+        if mode == Mode::Pro {
+            filter = wide("Markdown 노트 (*.md)\0*.md\0모든 파일 (*.*)\0*.*\0");
+            info.lpstrDefExt = w!("md");
+            info.lpstrTitle = w!("노트 사본 내보내기");
+        } else {
+            filter = wide("텍스트 문서 (*.txt)\0*.txt\0모든 파일 (*.*)\0*.*\0");
+            info.lpstrDefExt = w!("txt");
+            info.lpstrTitle = w!("다른 이름으로 저장");
+            if path
+                .extension()
+                .is_some_and(|ext| !ext.eq_ignore_ascii_case("txt"))
+            {
+                info.nFilterIndex = 2;
+            }
+        }
         info.lpstrFilter = filter.as_ptr();
-        info.nFilterIndex = if md { 2 } else { 1 };
-        info.lpstrDefExt = if md { w!("md") } else { w!("txt") };
-        info.lpstrTitle = w!("다른 이름으로 저장");
         info.Flags |= OFN_OVERWRITEPROMPT | OFN_NOREADONLYRETURN;
         let init = wide_os(path.as_os_str());
         if init.len() <= buffer.len() {
@@ -65,7 +77,12 @@ fn file_dialog(owner: HWND, initial: Option<(&Path, bool)>) -> io::Result<Vec<Pa
         }
         unsafe { GetSaveFileNameW(&mut info) }
     } else {
-        filter=wide("텍스트 및 Markdown (*.txt;*.md;*.markdown)\0*.txt;*.md;*.markdown;*.mdown;*.log\0모든 파일 (*.*)\0*.*\0");
+        if mode == Mode::Pro {
+            info.lpstrTitle = w!("현재 노트북으로 사본 가져오기");
+            filter = wide("Markdown 및 텍스트\0*.md;*.markdown;*.mdown;*.mkd;*.mkdn;*.txt;*.log\0모든 파일 (*.*)\0*.*\0");
+        } else {
+            filter = wide("텍스트 파일\0*.txt;*.log;*.md;*.markdown;*.mdown;*.mkd;*.mkdn\0모든 파일 (*.*)\0*.*\0");
+        }
         info.lpstrFilter = filter.as_ptr();
         info.Flags |= OFN_FILEMUSTEXIST | OFN_ALLOWMULTISELECT;
         unsafe { GetOpenFileNameW(&mut info) }
@@ -101,11 +118,11 @@ fn selected_paths(buf: &[u16], multi: bool) -> Vec<PathBuf> {
     }
 }
 
-pub fn open(hwnd: HWND) -> io::Result<Vec<PathBuf>> {
-    file_dialog(hwnd, None)
+pub fn open(hwnd: HWND, mode: Mode) -> io::Result<Vec<PathBuf>> {
+    file_dialog(hwnd, None, mode)
 }
-pub fn save_as(hwnd: HWND, initial: &Path, md: bool) -> io::Result<Option<PathBuf>> {
-    Ok(file_dialog(hwnd, Some((initial, md)))?.into_iter().next())
+pub fn save_as(hwnd: HWND, initial: &Path, mode: Mode) -> io::Result<Option<PathBuf>> {
+    Ok(file_dialog(hwnd, Some(initial), mode)?.into_iter().next())
 }
 
 pub fn font_choice(hwnd: HWND, pt: POINT, field: Cmd, mut font: Font, dark: bool) -> Option<Font> {
@@ -152,16 +169,21 @@ pub fn font_choice(hwnd: HWND, pt: POINT, field: Cmd, mut font: Font, dark: bool
 }
 
 impl Popup {
-    fn clipboard_actions(&mut self, selected: bool) {
+    fn clipboard_actions(&mut self, selected: bool, images: bool) {
         self.option("잘라내기(&T)\tCtrl+X", Cmd::Cut, false, selected);
         self.option("복사(&C)\tCtrl+C", Cmd::Copy, false, selected);
-        self.option("붙여넣기(&P)\tCtrl+V", Cmd::Paste, false, can_paste());
+        self.option(
+            "붙여넣기(&P)\tCtrl+V",
+            Cmd::Paste,
+            false,
+            can_paste() || (images && crate::images::available()),
+        );
         self.option("삭제(&D)\tDel", Cmd::Delete, false, selected);
         self.quick_actions();
         self.sep();
     }
 
-    fn edit_actions(&mut self, ed: Edit, read_only: bool) {
+    fn edit_actions(&mut self, ed: Edit, read_only: bool, images: bool) {
         let r = ed.selection();
         let selected = r.end > r.start;
         self.option(
@@ -188,7 +210,7 @@ impl Popup {
             "붙여넣기(&P)\tCtrl+V",
             Cmd::Paste,
             false,
-            !read_only && (can_paste() || crate::images::available()),
+            !read_only && (can_paste() || (images && crate::images::available())),
         );
         self.option("삭제(&D)\tDel", Cmd::Delete, false, !read_only && selected);
         self.item("모두 선택(&A)\tCtrl+A", Cmd::SelectAll);
@@ -201,7 +223,14 @@ fn can_paste() -> bool {
     unsafe { IsClipboardFormatAvailable(13) != 0 || IsClipboardFormatAvailable(1) != 0 }
 }
 
-pub fn context(hwnd: HWND, pt: POINT, ed: Edit, read_only: bool, dark: bool) -> Option<Cmd> {
+pub fn context(
+    hwnd: HWND,
+    pt: POINT,
+    ed: Edit,
+    read_only: bool,
+    dark: bool,
+    mode: Mode,
+) -> Option<Cmd> {
     let mut m = Popup::new();
     if read_only {
         let r = ed.selection();
@@ -209,7 +238,7 @@ pub fn context(hwnd: HWND, pt: POINT, ed: Edit, read_only: bool, dark: bool) -> 
         m.item("모두 선택(&A)\tCtrl+A", Cmd::SelectAll);
     } else {
         let r = ed.selection();
-        m.clipboard_actions(r.start != r.end);
+        m.clipboard_actions(r.start != r.end, mode == Mode::Pro);
         m.option(
             "실행 취소(&U)\tCtrl+Z",
             Cmd::Undo,
@@ -241,7 +270,7 @@ pub fn field_context(hwnd: HWND, pt: POINT, field: HWND, dark: bool) {
             (&mut start as *mut u32) as usize,
             (&mut end as *mut u32) as isize,
         );
-        m.clipboard_actions(start != end);
+        m.clipboard_actions(start != end, false);
         m.option(
             "실행 취소(&U)\tCtrl+Z",
             Cmd::Undo,
@@ -275,7 +304,8 @@ pub fn field_context(hwnd: HWND, pt: POINT, field: HWND, dark: bool) {
 pub fn tab(hwnd: HWND, pt: POINT, dark: bool, can_detach: bool) -> Option<Cmd> {
     let mut m = Popup::new();
     m.item("새 탭\tCtrl+T", Cmd::New);
-    m.item("새 창\tCtrl+N", Cmd::NewWindow);
+    m.item("새 Light 창\tCtrl+N", Cmd::NewWindow);
+    m.item("Pro에 노트로 복사", Cmd::CopyToPro);
     if can_detach {
         m.item("탭을 새 창으로 이동\tCtrl+Shift+M", Cmd::Detach);
     }
@@ -290,8 +320,9 @@ pub fn tab(hwnd: HWND, pt: POINT, dark: bool, can_detach: bool) -> Option<Cmd> {
 pub fn tray(hwnd: HWND, dark: bool) -> Option<Cmd> {
     let mut m = Popup::new();
     m.item("NoteXX 열기", Cmd::Reopen);
-    m.item("새 탭", Cmd::New);
-    m.item("새 창", Cmd::NewWindow);
+    m.item("새 Light 탭", Cmd::New);
+    m.item("새 Light 창", Cmd::NewWindow);
+    m.item("Pro 열기", Cmd::OpenPro);
     m.sep();
     m.item("완전히 종료", Cmd::Quit);
     let mut pt = POINT::default();
@@ -315,11 +346,37 @@ pub fn menu(
     readonly: bool,
 ) -> Option<Cmd> {
     let mut m = Popup::new();
-    m.bar = Some(kind);
+    if !Cmd::Show(kind).allowed(d.mode()) {
+        return None;
+    }
+    if matches!(
+        kind,
+        Menu::File | Menu::Edit | Menu::View | Menu::Heading | Menu::Format | Menu::List
+    ) {
+        m.bar = Some(kind);
+    }
     match kind {
+        Menu::File if d.pro.is_some() => {
+            m.item("새 노트(&N)...\tCtrl+N", Cmd::Library(Lib::NewNote));
+            m.item("새 노트북(&B)...\tCtrl+Shift+N", Cmd::Library(Lib::NewBook));
+            m.item("노트 가져오기(&O)...\tCtrl+O", Cmd::Open);
+            if d.has_document() {
+                m.item("저장(&S)\tCtrl+S", Cmd::Save);
+                m.item("사본 내보내기(&A)...\tCtrl+Shift+S", Cmd::SaveAs);
+                m.item("노트 관리...", Cmd::Show(Menu::Note));
+            }
+            m.sep();
+            m.item("노트북 관리...", Cmd::Show(Menu::Book));
+            m.item("노트북 폴더 열기", Cmd::Library(Lib::OpenFolder));
+            m.item("휴지통 폴더 열기", Cmd::Library(Lib::OpenTrash));
+            m.item("새로 고침\tF5", Cmd::Library(Lib::Refresh));
+            m.sep();
+            m.item("새 Light 창\tCtrl+Shift+O", Cmd::NewWindow);
+            m.item("Pro 창 닫기(&W)\tCtrl+W", Cmd::CloseWindow);
+        }
         Menu::File => {
             m.item("새 탭(&T)\tCtrl+T", Cmd::New);
-            m.item("새 창(&N)\tCtrl+N", Cmd::NewWindow);
+            m.item("새 Light 창(&N)\tCtrl+N", Cmd::NewWindow);
             if d.tabs.len() > 1 {
                 m.item("탭을 새 창으로 이동(&M)\tCtrl+Shift+M", Cmd::Detach);
             }
@@ -328,41 +385,67 @@ pub fn menu(
             m.item("저장(&S)\tCtrl+S", Cmd::Save);
             m.item("다른 이름으로 저장(&A)...\tCtrl+Shift+S", Cmd::SaveAs);
             m.sep();
+            m.item("Pro 열기\tCtrl+Shift+O", Cmd::OpenPro);
+            m.item("Pro에 노트로 복사", Cmd::CopyToPro);
+            m.sep();
             m.item("탭 닫기(&W)\tCtrl+W", Cmd::Close);
             m.item("창 닫기(&C)\tCtrl+Q", Cmd::CloseWindow);
         }
         Menu::Edit => {
-            m.edit_actions(ed, readonly);
-            m.sep();
-            m.item("찾기(&F)...\tCtrl+F", Cmd::Search(Search::Find));
-            m.item("바꾸기(&H)...\tCtrl+H", Cmd::Search(Search::Replace));
-            m.item("다음 찾기\tF3", Cmd::Find(false));
-            m.item("이전 찾기\tShift+F3", Cmd::Find(true));
-            m.sep();
-            m.item("Markdown 서식...", Cmd::Show(Menu::Format));
+            if d.pro.is_some() {
+                m.item(
+                    "모든 노트 제목 검색\tCtrl+Shift+F",
+                    Cmd::Library(Lib::Filter),
+                );
+                m.sep();
+            }
+            if d.has_document() {
+                m.edit_actions(ed, readonly, d.pro.is_some());
+                m.sep();
+                m.item("찾기(&F)...\tCtrl+F", Cmd::Search(Search::Find));
+                m.item("바꾸기(&H)...\tCtrl+H", Cmd::Search(Search::Replace));
+                m.item("다음 찾기\tF3", Cmd::Find(false));
+                m.item("이전 찾기\tShift+F3", Cmd::Find(true));
+                if d.pro.is_some() {
+                    m.sep();
+                    m.item("Markdown 서식...", Cmd::Show(Menu::Format));
+                }
+            }
         }
         Menu::View => {
-            m.check(
-                "편집(&E)\tCtrl+Shift+E",
-                Cmd::View(View::Write),
-                d.view == View::Write,
-            );
-            m.check(
-                "Markdown 편집 미리 보기(&L)\tCtrl+Shift+L",
-                Cmd::View(View::Styled),
-                d.view == View::Styled,
-            );
-            m.check(
-                "Markdown 분할 보기(&S)\tCtrl+Shift+P",
-                Cmd::View(View::Split),
-                d.view == View::Split,
-            );
-            m.check(
-                "Markdown 미리 보기(&P)\tCtrl+P",
-                Cmd::View(View::Preview),
-                d.view == View::Preview,
-            );
-            m.sep();
+            if let Some(view) = &d.pro {
+                m.check(
+                    "노트북과 노트 목록",
+                    Cmd::Library(Lib::Sidebar),
+                    !view.collapsed,
+                );
+                m.item("노트북 선택...", Cmd::Show(Menu::Books));
+                m.item("노트 선택...", Cmd::Show(Menu::Notes));
+                m.sep();
+                if d.has_document() {
+                    m.check(
+                        "편집(&E)\tCtrl+Shift+E",
+                        Cmd::View(View::Write),
+                        d.view == View::Write,
+                    );
+                    m.check(
+                        "Markdown 편집 미리 보기(&L)\tCtrl+Shift+L",
+                        Cmd::View(View::Styled),
+                        d.view == View::Styled,
+                    );
+                    m.check(
+                        "Markdown 분할 보기(&S)\tCtrl+Shift+P",
+                        Cmd::View(View::Split),
+                        d.view == View::Split,
+                    );
+                    m.check(
+                        "Markdown 미리 보기(&P)\tCtrl+P",
+                        Cmd::View(View::Preview),
+                        d.view == View::Preview,
+                    );
+                    m.sep();
+                }
+            }
             m.check("자동 줄 바꿈(&W)\tAlt+Z", Cmd::Wrap, d.settings.wrap);
             m.item("확대\tCtrl++", Cmd::Zoom(10));
             m.item("축소\tCtrl+-", Cmd::Zoom(-10));
@@ -406,10 +489,81 @@ pub fn menu(
                 );
             }
         }
-        Menu::Type => {
-            let md = d.tabs[d.active].markdown;
-            m.check("일반 텍스트 (.txt)", Cmd::Markdown(false), !md);
-            m.check("Markdown (.md)", Cmd::Markdown(true), md);
+        Menu::Books | Menu::Notes | Menu::Book | Menu::Note | Menu::Move => {
+            let pro = d.pro.as_ref()?;
+            match kind {
+                Menu::Books | Menu::Move => {
+                    for (i, book) in pro.books.iter().enumerate() {
+                        let move_to = kind == Menu::Move;
+                        let dest = if move_to {
+                            Lib::MoveTo(i)
+                        } else {
+                            Lib::Book(i)
+                        };
+                        m.option(
+                            &book.name.replace('&', "&&"),
+                            Cmd::Library(dest),
+                            i == pro.selected,
+                            !move_to || i != pro.selected,
+                        );
+                    }
+                    if kind == Menu::Books {
+                        m.sep();
+                        m.item("새 노트북...\tCtrl+Shift+N", Cmd::Library(Lib::NewBook));
+                        m.item("노트북 관리...", Cmd::Show(Menu::Book));
+                    }
+                }
+                Menu::Notes => {
+                    for (i, note) in pro.notes.iter().enumerate() {
+                        let label = if pro.filtering {
+                            format!("{}  ·  {}", note.name, note.detail)
+                        } else {
+                            note.name.clone()
+                        };
+                        m.check(
+                            &label.replace('&', "&&"),
+                            Cmd::Library(Lib::Note(i)),
+                            pro.current == Some(i),
+                        );
+                    }
+                    if !pro.notes.is_empty() {
+                        m.sep();
+                    }
+                    if pro.filtering {
+                        m.item("검색 지우기", Cmd::Library(Lib::ClearFilter));
+                    }
+                    m.item(
+                        "모든 노트 제목 검색...\tCtrl+Shift+F",
+                        Cmd::Library(Lib::Filter),
+                    );
+                    m.item("새 노트...\tCtrl+N", Cmd::Library(Lib::NewNote));
+                }
+                Menu::Book => {
+                    m.item("새 노트북...\tCtrl+Shift+N", Cmd::Library(Lib::NewBook));
+                    m.item("노트북 이름 변경...", Cmd::Library(Lib::RenameBook));
+                    m.item("폴더 열기", Cmd::Library(Lib::OpenFolder));
+                    m.sep();
+                    m.option(
+                        "빈 노트북 삭제...",
+                        Cmd::Library(Lib::RemoveBook),
+                        false,
+                        pro.books.len() > 1 && pro.book_empty,
+                    );
+                }
+                Menu::Note if d.has_document() => {
+                    m.item("제목 변경...\tF2", Cmd::Library(Lib::RenameNote));
+                    m.option(
+                        "다른 노트북으로 이동...\tCtrl+Shift+M",
+                        Cmd::Show(Menu::Move),
+                        false,
+                        pro.books.len() > 1,
+                    );
+                    m.item("사본 내보내기...\tCtrl+Shift+S", Cmd::SaveAs);
+                    m.sep();
+                    m.item("휴지통으로 이동...", Cmd::Library(Lib::TrashNote));
+                }
+                _ => return None,
+            }
         }
         Menu::Zoom => {
             for percent in [50, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300] {
@@ -434,7 +588,7 @@ pub fn menu(
     m.show(
         hwnd,
         pt,
-        matches!(kind, Menu::Type | Menu::Zoom | Menu::Encoding | Menu::Eol),
+        matches!(kind, Menu::Zoom | Menu::Encoding | Menu::Eol),
         d.dark,
     )
 }

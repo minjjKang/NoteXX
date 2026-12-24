@@ -1,13 +1,15 @@
+mod pro;
 pub mod session;
 use crate::{
     alias,
-    command::{Cmd, Search, View},
+    command::{Cmd, Mode, Search, View},
     dialog,
     document::{self, wide, Format, Stamp},
     edit::{Edit, TextIndex, EM_REDO},
     frame::Frame,
     layout::TabFace,
     markdown,
+    notebook::Library,
     paint::Palette,
     settings::Settings,
 };
@@ -34,7 +36,6 @@ struct Tab {
     stamp: Option<Stamp>,
     format: Format,
     baseline: Option<Baseline>,
-    markdown: bool,
     view: View,
     source_position: std::cell::Cell<i32>,
     read_position: std::cell::Cell<i32>,
@@ -112,17 +113,11 @@ impl Tab {
             name,
             hint,
             dirty: self.dirty(),
-            markdown: self.markdown,
         }
     }
     fn suggestion(&self) -> PathBuf {
-        let ext = if self.markdown { "md" } else { "txt" };
         if let Some(p) = &self.path {
-            let mut name = p.clone();
-            if document::is_markdown(p) != self.markdown {
-                name.set_extension(ext);
-            }
-            return name;
+            return p.clone();
         }
         let clean = self
             .name()
@@ -133,13 +128,16 @@ impl Tab {
         } else {
             clean
         };
-        PathBuf::from(format!("{stem}.{ext}"))
+        PathBuf::from(format!("{stem}.txt"))
     }
 }
 
 pub struct Window {
     pub frame: Rc<Frame>,
+    // Light owns one buffer per tab. Pro replaces the sole buffer when the
+    // selected note changes; it has no tab strip or settings tab.
     tabs: Vec<Tab>,
+    library: Option<Library>,
     active: usize,
     index: std::cell::RefCell<TextIndex>,
     scroll_map: std::cell::RefCell<markdown::ScrollMap>,
@@ -157,14 +155,20 @@ impl Drop for Window {
 
 impl Window {
     pub fn new(settings: Settings, offset: usize) -> io::Result<Self> {
-        let mut result = Self::empty(settings, offset)?;
+        let mut result = Self::empty(settings, offset, None)?;
         result.add(None, None, false)?;
         Ok(result)
     }
-    fn empty(settings: Settings, offset: usize) -> io::Result<Self> {
-        let frame = Frame::new(settings, offset)?;
+    fn empty(settings: Settings, offset: usize, library: Option<Library>) -> io::Result<Self> {
+        let mode = if library.is_some() {
+            Mode::Pro
+        } else {
+            Mode::Light
+        };
+        let frame = Frame::new(settings, offset, mode)?;
         Ok(Self {
             frame,
+            library,
             tabs: Vec::new(),
             active: 0,
             index: std::cell::RefCell::default(),
@@ -173,6 +177,18 @@ impl Window {
             width_dependent: std::cell::Cell::new(false),
         })
     }
+    pub fn mode(&self) -> Mode {
+        if self.library.is_some() {
+            Mode::Pro
+        } else {
+            Mode::Light
+        }
+    }
+    pub fn has_document(&self) -> bool {
+        self.library
+            .as_ref()
+            .is_none_or(|l| l.selected.note.is_some())
+    }
     pub fn hwnd(&self) -> HWND {
         self.frame.hwnd
     }
@@ -180,7 +196,8 @@ impl Window {
         self.tabs.iter().any(Tab::dirty)
     }
     pub fn empty_session(&self) -> bool {
-        self.count() == 1
+        self.mode() == Mode::Light
+            && self.count() == 1
             && self.tabs[0].path.is_none()
             && self.source().len() == 0
             && !self.dirty()
@@ -225,6 +242,9 @@ impl Window {
         })
     }
     pub fn open(&mut self, path: PathBuf) -> io::Result<()> {
+        if self.mode() == Mode::Pro {
+            return self.import(path);
+        }
         let data = match document::load(&path) {
             Ok(loaded) => Some(loaded),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -243,6 +263,9 @@ impl Window {
         self.add(Some(path), data, reuse)
     }
     pub fn blank(&mut self) -> io::Result<()> {
+        if self.mode() == Mode::Pro {
+            return Ok(());
+        }
         self.add(None, None, false)
     }
     fn add(
@@ -283,7 +306,10 @@ impl Window {
         let cfg = self.frame.screen.borrow().settings;
         let dark = self.frame.screen.borrow().dark;
         let c = Palette::new(dark);
-        let edit = Edit::create(self.hwnd(), false)?;
+        let edit = match self.mode() {
+            Mode::Light => Edit::plain(self.hwnd())?,
+            Mode::Pro => Edit::create(self.hwnd(), false)?,
+        };
         edit.palette(dark, c.paper, c.ink, Some(cfg.font));
         edit.wrap(cfg.wrap);
         edit.spacing();
@@ -293,7 +319,6 @@ impl Window {
         }
         edit.zoom(cfg.zoom);
         edit.listen();
-        let markdown = path.as_deref().is_some_and(document::is_markdown);
         let untitled = "제목 없음".to_owned();
         let baseline = Baseline::new(&format, source, edit.len());
         Ok(Tab {
@@ -303,7 +328,6 @@ impl Window {
             stamp,
             format,
             baseline: Some(baseline),
-            markdown,
             view: View::Write,
             source_position: std::cell::Cell::new(0),
             read_position: std::cell::Cell::new(0),
@@ -312,7 +336,16 @@ impl Window {
 
     fn title(&self, tab: &TabFace) {
         let dirty = if tab.dirty { "• " } else { "" };
-        let title = wide(&format!("{dirty}{}", tab.name));
+        let mode = match self.mode() {
+            Mode::Light => "Light",
+            Mode::Pro => "Pro",
+        };
+        let name = if self.mode() == Mode::Pro && !self.has_document() && !self.panel() {
+            "노트북"
+        } else {
+            &tab.name
+        };
+        let title = wide(&format!("{dirty}{name} — NoteXX {mode}"));
         unsafe {
             SetWindowTextW(self.hwnd(), title.as_ptr());
         }
@@ -321,7 +354,7 @@ impl Window {
         self.index.borrow_mut().invalidate();
         let tab = &self.tabs[self.active];
         self.frame.cancel_preview();
-        if matches!(tab.view, View::Split | View::Preview) {
+        if self.has_document() && matches!(tab.view, View::Split | View::Preview) {
             self.ensure_preview()?;
         }
         self.frame.set_editor(tab.edit);
@@ -330,7 +363,11 @@ impl Window {
         self.title(&faces[self.active]);
         {
             let mut screen = self.frame.screen.borrow_mut();
-            screen.tabs = faces;
+            if let Some(pro) = &mut screen.pro {
+                pro.dirty = faces[self.active].dirty;
+            } else {
+                screen.tabs = faces;
+            }
             if screen.settings_open {
                 screen.tabs.push(Self::settings_face());
             }
@@ -343,7 +380,7 @@ impl Window {
             screen.eol = tab.format.eol_name();
             screen.encoding = tab.format.encoding.name();
             screen.notice.clear();
-            if tab.view == View::Preview {
+            if tab.view == View::Preview || !self.has_document() {
                 screen.search = Search::Closed;
             }
         }
@@ -360,18 +397,34 @@ impl Window {
         };
         self.tabs[i].check_baseline(false);
         let tab = self.tabs[i].face();
-        let changed = {
-            let d = self.frame.screen.borrow();
-            d.tabs.get(i).is_none_or(|old| {
-                old.name != tab.name || old.dirty != tab.dirty || old.markdown != tab.markdown
-            })
-        };
-        if changed {
-            if i == self.active {
+        if self.mode() == Mode::Pro {
+            let mut d = self.frame.screen.borrow_mut();
+            let pro = d.pro.as_mut().unwrap();
+            let changed = pro.dirty != tab.dirty;
+            pro.dirty = tab.dirty;
+            if !tab.dirty {
+                pro.failed = false;
+            }
+            drop(d);
+            if changed {
                 self.title(&tab);
             }
-            self.frame.screen.borrow_mut().tabs[i] = tab;
-            self.frame.titlebar();
+            self.frame.note_changed(tab.dirty);
+        } else {
+            let changed = self
+                .frame
+                .screen
+                .borrow()
+                .tabs
+                .get(i)
+                .is_none_or(|old| old.name != tab.name || old.dirty != tab.dirty);
+            if changed {
+                if i == self.active {
+                    self.title(&tab);
+                }
+                self.frame.screen.borrow_mut().tabs[i] = tab;
+                self.frame.titlebar();
+            }
         }
         if i == self.active {
             self.index.borrow_mut().invalidate();
@@ -459,6 +512,9 @@ impl Window {
     }
 
     pub fn close_tab(&mut self, i: usize) -> io::Result<bool> {
+        if self.mode() == Mode::Pro {
+            return Ok(false);
+        }
         let panel = self.panel();
         if i == self.count() && self.frame.screen.borrow().settings_open {
             if panel {
@@ -500,6 +556,9 @@ impl Window {
         Ok(false)
     }
     pub fn confirm_all(&mut self) -> io::Result<bool> {
+        if self.mode() == Mode::Pro {
+            return self.finish_pro();
+        }
         for i in 0..self.count() {
             if !self.confirm_tab(i)? {
                 return Ok(false);
@@ -522,12 +581,14 @@ impl Window {
     }
 
     pub fn save(&mut self, save_as: bool) -> io::Result<bool> {
+        if self.mode() == Mode::Pro {
+            return self.save_pro(save_as);
+        }
         let tab = &self.tabs[self.active];
         let path = if let Some(p) = tab.path.as_ref().filter(|_| !save_as) {
             p.clone()
         } else {
-            let Some(chosen) = dialog::save_as(self.hwnd(), &tab.suggestion(), tab.markdown)?
-            else {
+            let Some(chosen) = dialog::save_as(self.hwnd(), &tab.suggestion(), Mode::Light)? else {
                 return Ok(false);
             };
             chosen
@@ -544,19 +605,31 @@ impl Window {
                 return Ok(false);
             }
         }
-        let text = tab.edit.text()?;
-        let bytes = tab.format.serialize(&text)?;
-        let actual = document::normalized(&path);
-        document::store(&actual, &bytes, stamp)?;
-        let tab = &mut self.tabs[self.active];
-        tab.stamp = Stamp::of(&path)?;
-        tab.markdown = document::is_markdown(&path);
-        tab.path = Some(path);
-        tab.baseline = Some(Baseline::new(&tab.format, text, tab.edit.len()));
-        tab.edit.saved();
+        self.write_document(path, stamp)?;
         self.refresh(false)?;
         self.frame.notice("저장했습니다.");
         Ok(true)
+    }
+
+    fn write_document(&mut self, path: PathBuf, stamp: Option<Stamp>) -> io::Result<()> {
+        let tab = &self.tabs[self.active];
+        let text = tab.edit.text()?;
+        let bytes = tab.format.serialize(&text)?;
+        let actual = if self.mode() == Mode::Light {
+            document::normalized(&path)
+        } else {
+            path.clone()
+        };
+        document::store(&actual, &bytes, stamp)?;
+        let written = Stamp::of(&path)?.ok_or_else(|| {
+            io::Error::other("저장한 파일을 찾을 수 없습니다. 파일 경로를 확인해 주세요.")
+        })?;
+        let tab = &mut self.tabs[self.active];
+        tab.stamp = Some(written);
+        tab.path = Some(path);
+        tab.baseline = Some(Baseline::new(&tab.format, text, tab.edit.len()));
+        tab.edit.saved();
+        Ok(())
     }
 
     fn ensure_preview(&self) -> io::Result<()> {
@@ -576,7 +649,7 @@ impl Window {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        if self.panel() {
+        if self.panel() || !self.has_document() {
             return;
         }
         if tab.view != View::Preview {
@@ -592,6 +665,9 @@ impl Window {
         }
     }
     fn restore_positions(&self) {
+        if !self.has_document() {
+            return;
+        }
         let tab = &self.tabs[self.active];
         if tab.view == View::Preview {
             Edit(self.frame.preview.get()).scroll_to(tab.read_position.get());
@@ -624,7 +700,7 @@ impl Window {
         ed.style(font, colors.ink, colors.accent, source.as_deref())
     }
     pub fn render(&self, reset: bool) -> io::Result<()> {
-        if self.view() == View::Write || self.panel() {
+        if self.view() == View::Write || self.panel() || !self.has_document() {
             return Ok(());
         }
         if self.view() == View::Styled {
@@ -684,7 +760,10 @@ impl Window {
         Ok(())
     }
     pub fn toggle_task(&self, pt: windows_sys::Win32::Foundation::POINT) -> io::Result<()> {
-        if self.panel() || !matches!(self.view(), View::Preview | View::Split) {
+        if self.panel()
+            || !self.has_document()
+            || !matches!(self.view(), View::Preview | View::Split)
+        {
             return Ok(());
         }
         let preview = Edit(self.frame.preview.get());
@@ -733,6 +812,9 @@ impl Window {
         }
     }
     pub fn set_view(&mut self, view: View) -> io::Result<()> {
+        if self.mode() != Mode::Pro || !self.has_document() {
+            return Ok(());
+        }
         self.remember_positions();
         if matches!(view, View::Split | View::Preview) {
             self.ensure_preview()?;
@@ -744,9 +826,6 @@ impl Window {
         }
         let tab = &mut self.tabs[self.active];
         tab.view = view;
-        if view != View::Write && tab.path.is_none() {
-            tab.markdown = true;
-        }
         self.refresh(true)?;
         if from_write && view == View::Preview {
             let tab = &self.tabs[self.active];
@@ -844,11 +923,13 @@ impl Window {
             let alias = alias::active().unwrap_or(false);
             let legacy = !alias && alias::legacy_active().unwrap_or(false);
             let mut d = self.frame.screen.borrow_mut();
-            if !d.settings_open {
+            if d.pro.is_none() && !d.settings_open {
                 d.tabs.push(Self::settings_face());
                 d.settings_open = true;
             }
-            d.active = self.count();
+            if d.pro.is_none() {
+                d.active = self.count();
+            }
             d.panel = true;
             d.notexx_alias = alias::notexx_active().unwrap_or(false);
             d.alias = alias;
@@ -869,8 +950,18 @@ impl Window {
             let mut bounds = RECT::default();
             if GetWindowRect(self.hwnd(), &mut bounds) != 0 {
                 let s = self.frame.scale.get();
-                settings.width = s.dip(bounds.right - bounds.left);
-                settings.height = s.dip(bounds.bottom - bounds.top);
+                let width = s.dip(bounds.right - bounds.left);
+                let height = s.dip(bounds.bottom - bounds.top);
+                match self.mode() {
+                    Mode::Light => {
+                        settings.width = width;
+                        settings.height = height;
+                    }
+                    Mode::Pro => {
+                        settings.pro_width = width;
+                        settings.pro_height = height;
+                    }
+                }
             }
         }
     }
@@ -1000,8 +1091,12 @@ impl Window {
         Ok(())
     }
     pub fn edit_command(&mut self, cmd: Cmd) -> io::Result<()> {
+        if !cmd.allowed(self.mode()) || (cmd.needs_document() && !self.has_document()) {
+            return Ok(());
+        }
         let (target, read_only) = self.target();
         match cmd {
+            Cmd::Library(action) => self.library_command(action)?,
             Cmd::Save | Cmd::SaveAs => {
                 self.save(cmd == Cmd::SaveAs)?;
             }
@@ -1020,21 +1115,9 @@ impl Window {
                 if self.view() == View::Preview {
                     self.set_view(View::Split)?;
                 }
-                if self.tabs[self.active].path.is_none() {
-                    self.tabs[self.active].markdown = true;
-                }
                 self.frame.focus_body();
                 self.source().format(mark)?;
                 self.content_changed(self.source().0);
-            }
-            Cmd::Markdown(md) => {
-                self.tabs[self.active].markdown = md;
-                self.refresh(false)?;
-                self.frame.notice(if md {
-                    "다른 이름으로 저장할 때 .md를 사용합니다."
-                } else {
-                    "다른 이름으로 저장할 때 .txt를 사용합니다."
-                });
             }
             Cmd::Encoding(enc) => {
                 let tab = &mut self.tabs[self.active];
@@ -1063,7 +1146,7 @@ impl Window {
             }
             Cmd::SelectAll => target.select(0, -1),
             Cmd::Paste if !read_only => {
-                if crate::images::available() {
+                if self.mode() == Mode::Pro && crate::images::available() {
                     let link = crate::images::paste(self.hwnd())?;
                     target.replace(&link);
                     self.content_changed(target.0);
@@ -1106,6 +1189,9 @@ impl Window {
             },
             _ => (),
         }
+        if matches!(cmd, Cmd::Encoding(_) | Cmd::Eol(_)) && self.mode() == Mode::Pro {
+            self.frame.note_changed(self.dirty());
+        }
         Ok(())
     }
 }
@@ -1114,13 +1200,27 @@ impl Window {
 pub(crate) mod tests {
     use super::*;
 
-    pub(crate) fn test_window() -> Window {
+    pub(crate) fn init_ui() {
         static INIT: std::sync::Once = std::sync::Once::new();
         INIT.call_once(|| {
             crate::edit::load_library().unwrap();
             crate::frame::register().unwrap();
         });
+    }
+
+    pub(crate) fn test_window() -> Window {
+        init_ui();
         Window::new(Settings::default(), 0).unwrap()
+    }
+
+    pub(crate) fn test_pro() -> (crate::notebook::tests::Scratch, Window) {
+        init_ui();
+        let data = crate::notebook::tests::Scratch::new();
+        let (library, _) = Library::open(&data.0).unwrap();
+        library.create_note("첫 노트", "", false).unwrap();
+        let mut window = Window::new_pro(Settings::default(), 0, &data.0).unwrap();
+        window.set_view(View::Write).unwrap();
+        (data, window)
     }
 
     #[test]
@@ -1148,7 +1248,7 @@ pub(crate) mod tests {
     #[test]
     fn styled_source_and_task_clicks() {
         let _guard = crate::edit::test_ui();
-        let mut w = test_window();
+        let (_data, mut w) = test_pro();
         let ed = w.source();
         let original = "# 제목 📓\r\r☐ **가**\r\r- [ ] 첫 항목\r- [x] 둘째";
         ed.replace(original);
@@ -1189,7 +1289,7 @@ pub(crate) mod tests {
     #[test]
     fn styled_typing_keeps_font_across_refresh_and_composition() {
         let _guard = crate::edit::test_ui();
-        let mut w = test_window();
+        let (_data, mut w) = test_pro();
         let ed = w.source();
         w.set_view(View::Styled).unwrap();
         let type_text = |s: &str| {
@@ -1235,7 +1335,7 @@ pub(crate) mod tests {
     fn matching_font_runs_in_source_and_preview() {
         use crate::font::{family, Font, Style};
         let _guard = crate::edit::test_ui();
-        let mut w = test_window();
+        let (_data, mut w) = test_pro();
         let ed = w.source();
         ed.replace("# 제목 Title\r\r한글 Plain **Strong** `Code`\r\r```\rBlock\r```");
         for name in ["Consolas", "맑은 고딕", "Segoe UI"] {
@@ -1275,7 +1375,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn changing_editor_font_preserves_content_history_and_preview_in_each_tab() {
+    fn changing_editor_font_preserves_light_tabs_and_pro_preview() {
         use crate::font::{family, Font, Style};
         let _guard = crate::edit::test_ui();
         let mut w = test_window();
@@ -1288,8 +1388,10 @@ pub(crate) mod tests {
         second.replace("# NoteXX");
         second.replace(" 본문");
         second.select(2, 8);
-        w.set_view(View::Split).unwrap();
-        let preview = Edit(w.frame.preview.get());
+        let (_data, mut pro) = test_pro();
+        pro.source().replace("# NoteXX 본문");
+        pro.set_view(View::Split).unwrap();
+        let preview = Edit(pro.frame.preview.get());
         assert_eq!(preview.font_for_test().0, "Consolas");
         let cfg = Settings {
             font: Font {
@@ -1300,7 +1402,8 @@ pub(crate) mod tests {
             ..Default::default()
         };
         w.preferences(cfg, cfg.theme.dark()).unwrap();
-        for ed in [first, second] {
+        pro.preferences(cfg, cfg.theme.dark()).unwrap();
+        for ed in [first, second, pro.source()] {
             assert_eq!(ed.font_for_test(), ("Segoe UI".to_owned(), 420, 3));
         }
         preview.select(0, 6);
@@ -1324,7 +1427,7 @@ pub(crate) mod tests {
     #[test]
     fn preview_search_keeps_pane_and_finds_rendered_text() {
         let _guard = crate::edit::test_ui();
-        let mut w = test_window();
+        let (_data, mut w) = test_pro();
         w.source().replace("# Hello **NoteXX**");
         w.set_view(View::Preview).unwrap();
         let rect = w.frame.layout.borrow().preview;
@@ -1425,7 +1528,8 @@ pub(crate) mod tests {
         assert_eq!(unsafe { GetParent(moving.0) }, second.hwnd());
         assert_eq!(second.source().0, moving.0);
         assert_eq!(second.source().selected().unwrap(), "한글");
-        assert_eq!(second.view(), View::Split);
+        assert_eq!(second.view(), View::Write);
+        assert!(second.frame.preview.get().is_null());
         assert_eq!(second.source().text().unwrap(), "# 한글 문서 📓");
         drop(w);
         second.edit_command(Cmd::Undo).unwrap();
@@ -1435,9 +1539,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn reading_positions_survive_theme_tabs_and_view_changes() {
+    fn reading_positions_survive_pro_settings_theme_and_view_changes() {
         let _guard = crate::edit::test_ui();
-        let mut w = test_window();
+        let (_data, mut w) = test_pro();
         let source = w.source();
         let text = (1..=320)
             .map(|n| format!("## 단락 {n}\r\r본문입니다.\r\r"))
@@ -1461,8 +1565,10 @@ pub(crate) mod tests {
         w.toggle_panel().unwrap();
         assert_eq!(source.top_character(), pos);
         assert_eq!(preview.top_character(), read);
-        w.blank().unwrap();
-        w.select(0).unwrap();
+        w.edit_command(Cmd::Library(crate::command::LibraryCmd::Sidebar))
+            .unwrap();
+        w.edit_command(Cmd::Library(crate::command::LibraryCmd::Sidebar))
+            .unwrap();
         assert_eq!(source.top_character(), pos);
         w.set_view(View::Write).unwrap();
         w.set_view(View::Preview).unwrap();
@@ -1492,8 +1598,8 @@ pub(crate) mod tests {
         first.replace("# 첫 메모\r\r둘째 줄");
         first.select(2, 6);
         w.set_view(View::Split).unwrap();
-        let preview = Edit(w.frame.preview.get());
-        assert!(preview.text().unwrap().contains("첫 메모"));
+        assert_eq!(w.view(), View::Write);
+        assert!(w.frame.preview.get().is_null());
         w.blank().unwrap();
         let second = w.source();
         second.replace("independent");
@@ -1508,11 +1614,10 @@ pub(crate) mod tests {
         )
         .unwrap();
         w.select(0).unwrap();
-        assert_eq!(w.view(), View::Split);
+        assert_eq!(w.view(), View::Write);
         assert_eq!(w.source().selected().unwrap(), "첫 메모");
         w.edit_command(Cmd::Mark(markdown::Mark::Bold)).unwrap();
-        assert!(w.source().text().unwrap().contains("**첫 메모**"));
-        w.edit_command(Cmd::Undo).unwrap();
+        assert_eq!(w.source().selected().unwrap(), "첫 메모");
         assert_eq!(first.text().unwrap(), "# 첫 메모\r\r둘째 줄");
         w.reorder(1, 0).unwrap();
         assert_eq!(w.current(), 0);
