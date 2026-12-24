@@ -88,6 +88,16 @@ pub struct Row {
     pub detail: String,
 }
 
+impl Row {
+    pub fn book_area(&self, bounds: Rect, scale: Scale) -> Rect {
+        let p = |v| scale.px(v);
+        let area = bounds.inset(p(7), p(2));
+        let depth = self.name.matches('\\').count() as i32;
+        let indent = (depth * p(16)).min((area.w - p(107)).max(0));
+        Rect::new(area.x + indent, area.y, area.w - indent, area.h)
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct NotebookView {
     pub revision: u64,

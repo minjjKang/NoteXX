@@ -421,6 +421,10 @@ impl App {
                 self.update_dirty(mode);
             }
             Event::CommitTitle => self.windows[i].commit_title()?,
+            Event::CommitBookName if mode == Mode::Pro => {
+                self.windows[i].commit_book_name()?;
+                self.update_dirty(mode);
+            }
             Event::FilterChanged => self.windows[i].filter_changed(),
             Event::LibraryMenu(action, pt) if window.mode() == Mode::Pro => {
                 if self.windows[i].select_library_item(action)? {
@@ -904,6 +908,22 @@ impl App {
         }
         let field = f.is_field(msg.hwnd);
         let panel = w.panel();
+        if let Some(s) = f.sidebar.as_ref().filter(|s| msg.hwnd == s.book_name) {
+            match key {
+                VK_ESCAPE => s.cancel_rename(),
+                VK_RETURN | VK_TAB => event::queue(hwnd, Event::CommitBookName),
+                VK_A if ctrl && !alt => unsafe {
+                    SendMessageW(
+                        s.book_name,
+                        windows_sys::Win32::UI::Controls::EM_SETSEL,
+                        0,
+                        -1,
+                    );
+                },
+                _ => return false,
+            }
+            return true;
+        }
         if key == VK_F6 {
             if f.focus.get().is_some() && !panel {
                 f.focus_body();

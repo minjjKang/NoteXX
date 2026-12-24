@@ -44,9 +44,7 @@ pub fn draw_row(item: &DRAWITEMSTRUCT, ui: &PaintState<'_>, book: bool) {
     let ink = if selected || target { c.accent } else { c.ink };
     let f = ui.fonts;
     if book {
-        let depth = row.name.matches('\\').count() as i32;
-        let indent = (depth * p(16)).min((area.w - p(107)).max(0));
-        let area = Rect::new(area.x + indent, area.y, area.w - indent, area.h);
+        let area = row.book_area(bounds, ui.layout.scale);
         canvas.icon(
             Rect::new(area.x + p(6), area.y, p(25), area.h),
             "\u{e82d}",

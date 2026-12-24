@@ -194,15 +194,18 @@ impl Frame {
                 return Err(error);
             }
             let sidebar = if mode == Mode::Pro {
-                let bar =
-                    match Sidebar::create(hwnd, field("제목 및 본문 검색"), field("제목 없음"))
-                    {
-                        Ok(bar) => bar,
-                        Err(e) => {
-                            DestroyWindow(hwnd);
-                            return Err(e);
-                        }
-                    };
+                let bar = match Sidebar::create(
+                    hwnd,
+                    field("제목 및 본문 검색"),
+                    field("제목 없음"),
+                    field("노트북 이름"),
+                ) {
+                    Ok(bar) => bar,
+                    Err(e) => {
+                        DestroyWindow(hwnd);
+                        return Err(e);
+                    }
+                };
                 bar.resize(&fonts, scale);
                 Some(bar)
             } else {
@@ -290,7 +293,7 @@ impl Frame {
             for h in [self.query, self.replacement, self.tips].into_iter().chain(
                 self.sidebar
                     .iter()
-                    .flat_map(|s| [s.books, s.notes, s.filter, s.title]),
+                    .flat_map(|s| [s.books, s.notes, s.filter, s.title, s.book_name]),
             ) {
                 if !h.is_null() {
                     SetWindowTheme(h, theme, null());
@@ -376,7 +379,7 @@ impl Frame {
             || self
                 .sidebar
                 .as_ref()
-                .is_some_and(|s| child == s.filter || child == s.title)
+                .is_some_and(|s| child == s.filter || child == s.title || child == s.book_name)
     }
     fn is_title(&self, child: HWND) -> bool {
         self.sidebar.as_ref().is_some_and(|s| s.title == child)
@@ -553,6 +556,7 @@ impl Frame {
                 if panes.books.w == 0 && sbar.contains(GetFocus()) {
                     self.focus_body();
                 }
+                sbar.position_rename(&layout, &self.screen.borrow());
             }
             let card = layout.overlay;
             place(self.overlay, card, false);
@@ -973,6 +977,8 @@ unsafe extern "system" fn field_proc(
                 .unwrap_or("제목 없음"),
         );
         placeholder.as_ptr()
+    } else if frame.sidebar.as_ref().is_some_and(|s| s.book_name == hwnd) {
+        w!("노트북 이름")
     } else if frame.sidebar.as_ref().is_some_and(|s| s.filter == hwnd) {
         w!("제목 및 본문 검색")
     } else if hwnd == frame.query {
@@ -1123,6 +1129,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                     _ => (),
                 }
             } else if frame.is_field(child) {
+                if command == EN_KILLFOCUS {
+                    if let Some(s) = frame.sidebar.as_ref().filter(|s| s.book_name == child) {
+                        s.hide_rename();
+                    }
+                }
                 if command == EN_KILLFOCUS && frame.is_title(child) {
                     queue(hwnd, Event::CommitTitle);
                 }
@@ -1296,6 +1307,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         WM_LBUTTONDOWN | WM_NCLBUTTONDOWN
             if msg == WM_LBUTTONDOWN || wp == HTMAXBUTTON as usize =>
         {
+            if let Some(s) = &frame.sidebar {
+                s.cancel_rename();
+            }
             let mut pt = coords(lp);
             if msg == WM_NCLBUTTONDOWN {
                 ScreenToClient(hwnd, &mut pt);

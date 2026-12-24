@@ -27,6 +27,7 @@ pub enum Event {
     SaveNote,
     FilterChanged,
     CommitTitle,
+    CommitBookName,
     LibraryMenu(LibraryCmd, POINT),
     DropNote {
         row: usize,

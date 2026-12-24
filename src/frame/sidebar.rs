@@ -8,10 +8,17 @@ pub struct Sidebar {
     pub notes: HWND,
     pub filter: HWND,
     pub title: HWND,
+    pub book_name: HWND,
+    renaming: Cell<Option<usize>>,
 }
 
 impl Sidebar {
-    pub(super) unsafe fn create(owner: HWND, filter: HWND, title: HWND) -> io::Result<Self> {
+    pub(super) unsafe fn create(
+        owner: HWND,
+        filter: HWND,
+        title: HWND,
+        book_name: HWND,
+    ) -> io::Result<Self> {
         let list = |name, id| {
             CreateWindowExW(
                 0,
@@ -35,21 +42,31 @@ impl Sidebar {
         };
         let books = list(w!("노트북"), 201);
         let notes = list(w!("노트"), 202);
-        if books.is_null() || notes.is_null() || filter.is_null() || title.is_null() {
+        if books.is_null()
+            || notes.is_null()
+            || filter.is_null()
+            || title.is_null()
+            || book_name.is_null()
+        {
             return Err(io::Error::last_os_error());
         }
-        if SetWindowSubclass(notes, Some(notes_proc), 1, owner as usize) == 0 {
+        if SetWindowSubclass(notes, Some(notes_proc), 1, owner as usize) == 0
+            || SetWindowSubclass(books, Some(books_proc), 1, owner as usize) == 0
+        {
             return Err(io::Error::last_os_error());
         }
         SendMessageW(title, EM_SETLIMITTEXT, 240, 0);
         SetWindowSubclass(title, Some(field_proc), 1, owner as usize);
         SendMessageW(filter, EM_SETLIMITTEXT, 240, 0);
         SetWindowSubclass(filter, Some(field_proc), 1, owner as usize);
+        SetWindowSubclass(book_name, Some(field_proc), 1, owner as usize);
         Ok(Self {
             books,
             notes,
             filter,
             title,
+            book_name,
+            renaming: Cell::new(None),
         })
     }
     pub fn contains(&self, hwnd: HWND) -> bool {
@@ -59,6 +76,7 @@ impl Sidebar {
         hwnd == self.books || hwnd == self.notes
     }
     pub(super) unsafe fn resize(&self, fonts: &Fonts, scale: Scale) {
+        SendMessageW(self.book_name, WM_SETFONT, fonts.text as usize, 1);
         SendMessageW(self.title, WM_SETFONT, fonts.bold as usize, 1);
         SendMessageW(self.filter, WM_SETFONT, fonts.text as usize, 1);
         for (list, height) in [(self.books, 38), (self.notes, 62)] {
@@ -67,6 +85,9 @@ impl Sidebar {
         }
     }
     pub fn sync(&self, view: &crate::layout::NotebookView, books: bool, notes: bool) {
+        if books || self.renaming.get().is_some_and(|i| i != view.selected) {
+            self.hide_rename();
+        }
         fn set(list: HWND, rows: &[Row], selected: Option<usize>, reset: bool) {
             unsafe {
                 let visible = IsWindowVisible(list) != 0;
@@ -93,6 +114,96 @@ impl Sidebar {
         }
         set(self.books, &view.books, Some(view.selected), books);
         set(self.notes, &view.notes, view.current, notes);
+    }
+
+    pub fn begin_rename(&self, frame: &Frame, index: usize, name: &str) {
+        self.renaming.set(Some(index));
+        unsafe {
+            SetWindowTextW(self.book_name, wide(name).as_ptr());
+            self.position_rename(&frame.layout.borrow(), &frame.screen.borrow());
+            SetFocus(self.book_name);
+            SendMessageW(self.book_name, EM_SETSEL, 0, -1);
+        }
+    }
+
+    pub fn renaming(&self, index: usize) -> bool {
+        self.renaming.get() == Some(index)
+    }
+
+    pub(super) unsafe fn position_rename(&self, layout: &Layout, display: &Display) {
+        let Some(index) = self.renaming.get() else {
+            return;
+        };
+        let p = |v| layout.scale.px(v);
+        let list = layout.panes.book_list;
+        let area = if let Some(selector) = layout.button(Cmd::Show(Menu::Books)) {
+            Rect::new(
+                selector.x + p(32),
+                selector.y,
+                selector.w - p(51),
+                selector.h,
+            )
+        } else if let Some(row) = display
+            .pro
+            .as_ref()
+            .and_then(|v| v.books.get(index))
+            .filter(|_| list.w > 0)
+        {
+            let mut r = RECT::default();
+            let get_row = |r: &mut RECT| {
+                SendMessageW(self.books, LB_GETITEMRECT, index, (r as *mut RECT) as isize)
+            };
+            if get_row(&mut r) < 0 {
+                self.hide_rename();
+                return;
+            }
+            if r.top < 0 || r.bottom > list.h {
+                SendMessageW(self.books, LB_SETTOPINDEX, index, 0);
+                get_row(&mut r);
+            }
+            let bounds = Rect::new(
+                list.x + r.left,
+                list.y + r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+            );
+            let area = row.book_area(bounds, layout.scale);
+            Rect::new(area.x + p(32), area.y, area.w - p(36), area.h)
+        } else {
+            self.hide_rename();
+            return;
+        };
+        let h = p(21);
+        SetWindowPos(
+            self.book_name,
+            HWND_TOP,
+            area.x,
+            area.mid_y() - h / 2,
+            area.w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+
+    pub fn hide_rename(&self) {
+        if self.renaming.take().is_some() {
+            unsafe {
+                ShowWindow(self.book_name, SW_HIDE);
+            }
+        }
+    }
+
+    pub fn cancel_rename(&self) {
+        if self.renaming.get().is_some() {
+            unsafe {
+                SetFocus(if IsWindowVisible(self.books) != 0 {
+                    self.books
+                } else {
+                    GetParent(self.book_name)
+                });
+            }
+            self.hide_rename();
+        }
     }
     pub fn select_cmd(&self, list: HWND, index: usize) -> Lib {
         if list == self.books {
@@ -165,6 +276,27 @@ impl Sidebar {
             );
         }
     }
+}
+
+// The inline edit is a sibling of the list box. Never let a scrolled row
+// slide under an editor belonging to a different notebook.
+unsafe extern "system" fn books_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: usize,
+    lp: isize,
+    id: usize,
+    parent: usize,
+) -> isize {
+    if matches!(msg, WM_VSCROLL | WM_MOUSEWHEEL) {
+        let frame = FRAMES.with(|frames| frames.borrow().get(&(parent as HWND)).cloned());
+        if let Some(sidebar) = frame.as_ref().and_then(|frame| frame.sidebar.as_ref()) {
+            sidebar.cancel_rename();
+        }
+    } else if msg == WM_NCDESTROY {
+        RemoveWindowSubclass(hwnd, Some(books_proc), id);
+    }
+    DefSubclassProc(hwnd, msg, wp, lp)
 }
 
 // Capture on the frame before the native list can start changing selection

@@ -683,6 +683,15 @@ impl Window {
                     }
                 }
             }
+            Lib::RenameBook => {
+                self.frame.sidebar.as_ref().unwrap().begin_rename(
+                    &self.frame,
+                    lib.selected.book,
+                    lib.book().leaf(),
+                );
+                self.frame
+                    .notice("노트북 이름 변경    Enter로 적용 · Esc로 취소");
+            }
             Lib::RenameNote => {
                 let field = self.frame.sidebar.as_ref().unwrap().title;
                 unsafe {
@@ -759,6 +768,64 @@ impl Window {
         Ok(())
     }
 
+    pub fn commit_book_name(&mut self) -> io::Result<()> {
+        let Some(lib) = &self.library else {
+            return Ok(());
+        };
+        let bar = self.frame.sidebar.as_ref().unwrap();
+        if !bar.renaming(lib.selected.book) {
+            return Ok(());
+        }
+        let name = field_text(bar.book_name);
+        if name.trim() == lib.book().leaf() {
+            bar.cancel_rename();
+            return Ok(());
+        }
+        if !self.flush_note(true)? {
+            return Ok(());
+        }
+        let lib = self.library.as_ref().unwrap();
+        self.check_current_note()?;
+        let bar = self.frame.sidebar.as_ref().unwrap();
+        if !bar.renaming(lib.selected.book) {
+            return Ok(());
+        }
+        let target = match lib.rename_book(&name) {
+            Ok(path) => path,
+            Err(error) => {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    self.frame.notice("같은 이름의 노트북이 있습니다.");
+                } else {
+                    self.frame.notice(error.to_string());
+                }
+                unsafe {
+                    SendMessageW(bar.book_name, EM_SETSEL, 0, -1);
+                }
+                return Ok(());
+            }
+        };
+        bar.hide_rename();
+        self.reload_notes(&target, Reload::Moved)?;
+        let books = self.frame.sidebar.as_ref().unwrap().books;
+        unsafe {
+            if IsWindowVisible(books) != 0 {
+                SetFocus(books);
+            }
+        }
+        self.frame.notice("노트북 이름을 변경했습니다.");
+        Ok(())
+    }
+
+    fn check_current_note(&self) -> io::Result<()> {
+        let lib = self.library.as_ref().unwrap();
+        if lib.selected.note.is_some() && Stamp::of(&lib.current())? != self.tabs[0].stamp {
+            return Err(io::Error::other(
+                "다른 곳에서 노트를 변경하거나 삭제했습니다. F5로 새로 고친 뒤 다시 시도해 주세요.",
+            ));
+        }
+        Ok(())
+    }
+
     fn change_library(&mut self, action: Lib) -> io::Result<()> {
         if !self.flush_note(true)? {
             return Ok(());
@@ -771,31 +838,22 @@ impl Window {
         let lib = self.library.as_ref().unwrap();
         let book = lib.book().leaf();
         let note = lib.note_at(lib.selected).map_or("", |n| n.title.as_str());
-        let check_current = || -> io::Result<()> {
-            if lib.selected.note.is_some() && Stamp::of(&lib.current())? != self.tabs[0].stamp {
-                return Err(io::Error::other("다른 곳에서 노트를 변경하거나 삭제했습니다. F5로 새로 고친 뒤 다시 시도해 주세요."));
-            }
-            Ok(())
-        };
         let target = match action {
-            Lib::NewBook | Lib::NewChild | Lib::RenameBook => {
-                let (title, label, initial) = match action {
-                    Lib::NewBook => ("새 노트북", "노트북 이름", lib.suggested_book()?),
-                    Lib::NewChild => ("하위 노트북 추가", "노트북 이름", lib.suggested_child()?),
-                    _ => ("노트북 이름 변경", "노트북 이름", book.to_owned()),
+            Lib::NewBook | Lib::NewChild => {
+                let (title, mut value) = if action == Lib::NewChild {
+                    ("하위 노트북 추가", lib.suggested_child()?)
+                } else {
+                    ("새 노트북", lib.suggested_book()?)
                 };
-                let mut value = initial;
                 loop {
-                    let Some(name) = dialog::prompt(owner, title, label, &value)? else {
+                    let Some(name) = dialog::prompt(owner, title, "노트북 이름", &value)?
+                    else {
                         return Ok(());
                     };
-                    if action == Lib::RenameBook {
-                        check_current()?;
-                    }
-                    let result = match action {
-                        Lib::NewBook => lib.create_book(&name),
-                        Lib::NewChild => lib.create_child(&name),
-                        _ => lib.rename_book(&name),
+                    let result = if action == Lib::NewChild {
+                        lib.create_child(&name)
+                    } else {
+                        lib.create_book(&name)
                     };
                     match result {
                         Ok(path) => break path,
@@ -819,7 +877,7 @@ impl Window {
                 lib.folder().parent().unwrap().to_owned()
             }
             Lib::MoveTo(to) => {
-                check_current()?;
+                self.check_current_note()?;
                 lib.move_note(to, lib.note_at(lib.selected).unwrap().stem())?
             }
             Lib::TrashNote => {
@@ -828,14 +886,14 @@ impl Window {
                 {
                     return Ok(());
                 }
-                check_current()?;
+                self.check_current_note()?;
                 lib.trash_note()?;
                 lib.folder()
             }
             _ => return Ok(()),
         };
         let why = match action {
-            Lib::RenameBook | Lib::MoveTo(_) => Reload::Moved,
+            Lib::MoveTo(_) => Reload::Moved,
             _ => Reload::Refresh,
         };
         self.reload_notes(&target, why)
@@ -1300,6 +1358,74 @@ mod tests {
         assert_eq!(w.source().text().unwrap(), "정상 내용");
         assert_eq!(editor_path(&w), other.join("정상.md"));
         assert_eq!(fs::read(broken).unwrap(), b"bad\0file\0");
+    }
+
+    #[test]
+    fn inline_book_rename_retries_invalid_names_and_keeps_the_open_note() {
+        let _guard = test_ui();
+        let (_data, mut w) = test_pro();
+        let original = editor_path(&w);
+        let lib = w.library.as_ref().unwrap();
+        let folder = lib.folder();
+        let sibling = lib.create_book("기존").unwrap();
+        lib.create_child("하위").unwrap();
+        let selected = lib.selected.book;
+        let editor = w.source();
+        editor.replace("작성 중");
+        let field = w.frame.sidebar.as_ref().unwrap().book_name;
+        w.library_command(Lib::RenameBook).unwrap();
+        assert_eq!(
+            field_text(field),
+            folder.file_name().unwrap().to_str().unwrap()
+        );
+        for name in ["", "A/B", "기존"] {
+            unsafe {
+                SetWindowTextW(field, wide(name).as_ptr());
+            }
+            w.commit_book_name().unwrap();
+            assert!(w.frame.sidebar.as_ref().unwrap().renaming(selected));
+            assert!(sibling.is_dir() && original.exists());
+        }
+        unsafe {
+            SetWindowTextW(field, w!("새 이름"));
+        }
+        w.commit_book_name().unwrap();
+        let renamed = folder.with_file_name("새 이름");
+        assert!(!folder.exists());
+        assert!(renamed.join("하위").is_dir());
+        assert_eq!(editor_path(&w), renamed.join("첫 노트.md"));
+        assert_eq!(fs::read_to_string(editor_path(&w)).unwrap(), "작성 중");
+        assert_eq!(w.source().0, editor.0);
+        w.edit_command(Cmd::Undo).unwrap();
+        assert_eq!(w.source().text().unwrap(), "");
+    }
+
+    #[test]
+    fn compact_book_rename_edits_only_the_leaf_and_ignores_cancelled_commits() {
+        let _guard = test_ui();
+        let (_data, mut w) = test_pro();
+        let child = w.library.as_ref().unwrap().create_child("보관").unwrap();
+        w.reload_notes(&child, Reload::Refresh).unwrap();
+        w.library_command(Lib::Sidebar).unwrap();
+        let field = w.frame.sidebar.as_ref().unwrap().book_name;
+        w.library_command(Lib::RenameBook).unwrap();
+        assert_eq!(field_text(field), "보관");
+        unsafe {
+            SetWindowTextW(field, w!("취소"));
+        }
+        w.frame.sidebar.as_ref().unwrap().cancel_rename();
+        w.commit_book_name().unwrap();
+        assert!(child.is_dir());
+        w.library_command(Lib::RenameBook).unwrap();
+        unsafe {
+            SetWindowTextW(field, w!("완료"));
+        }
+        w.commit_book_name().unwrap();
+        assert_eq!(
+            w.library.as_ref().unwrap().folder(),
+            child.with_file_name("완료")
+        );
+        assert!(!child.exists());
     }
 
     #[test]
