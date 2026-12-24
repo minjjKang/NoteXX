@@ -14,11 +14,18 @@ Windows 11 x64용 한국어 텍스트·Markdown 편집기입니다. 실행 파�
 | 저장 | `Ctrl+S`로 직접 저장 | 자동 저장, `Ctrl+S`로 즉시 저장 |
 
 1. 이 소스에서 빌드한 `dist\NoteXX.exe`를 실행하거나 MSI로 설치한 뒤 시작 메뉴에서 **NoteXX Light** 또는 **NoteXX Pro**를 선택합니다. 배포된 버전은 [GitHub 릴리스](https://github.com/minjjKang/NoteXX/releases/latest)에서 받습니다. 이전 버전이 실행 중이면 알림 영역에서 먼저 **완전히 종료**를 선택하세요.
-2. **Light**에서 `Ctrl+T`로 탭을 추가하거나 여러 파일을 끌어 놓습니다. `.md`도 일반 텍스트로 엽니다. **파일 → Pro에 노트로 복사**를 누르면 현재 탭의 미저장 내용까지 Pro에 복사합니다. 원본 파일과 탭은 유지됩니다.
+2. **Light**에서 `Ctrl+T`로 탭을 추가하거나 여러 파일을 끌어 놓습니다. `.md`도 일반 텍스트로 엽니다. 탭 제목을 끌어 순서를 바꾸거나 다른 Light 창, Pro 노트북 또는 노트 목록으로 옮길 수 있습니다.
 3. **Pro**에서 `Ctrl+Shift+N`으로 노트북을 만들고 `Ctrl+N`으로 노트를 추가합니다. 처음에는 원문과 미리 보기가 나란히 열립니다. 노트 목록에서 제목을 선택해 전환합니다.
 4. 어느 창에서든 `Ctrl+Shift+O`로 다른 모드를 엽니다. 이미 Pro 창이 있으면 그 창으로 이동합니다.
 
 [NoteXX 사용법과 단축키](docs/NoteXX%20사용법.md)에는 두 모드의 기본 작업과 Pro에서 열어 볼 수 있는 Markdown 예제가 있습니다.
+
+### Light 탭 옮기기
+
+- 같은 창이나 다른 Light 창의 탭 사이에 표시되는 선에 놓습니다. 다른 Light 창의 편집 영역에 놓으면 맨 뒤에 추가합니다. 선택 영역과 실행 취소 기록도 따라갑니다.
+- Pro의 노트북 이름에 놓으면 해당 노트북에, 노트 목록이나 빈 목록에 놓으면 현재 노트북에 새 노트로 저장합니다. 하위 노트북에도 바로 놓을 수 있습니다. Pro가 닫혀 있으면 Light의 **Pro 열기** 버튼에 놓아 마지막으로 선택한 노트북으로 옮깁니다.
+- Pro로 옮길 때는 미저장 내용까지 저장한 다음 Light 탭을 닫습니다. 원본 파일은 유지하며 같은 제목에는 번호를 붙입니다. 탭도 남기려면 **파일 → Pro에 노트로 복사**를 사용하세요.
+- 드래그 도중 `Esc`로 취소할 수 있습니다. 마지막 탭을 옮긴 Light 창에는 빈 탭이 남습니다.
 
 ### Pro 노트와 파일
 
@@ -48,7 +55,7 @@ Windows 11 x64용 한국어 텍스트·Markdown 편집기입니다. 실행 파�
 
 이름 입력과 저장·삭제 확인 창에서는 **Tab**으로 항목을 이동하고 **Enter**로 선택하거나 **Esc**로 취소할 수 있습니다. 파일 열기와 다른 이름으로 저장은 Windows 파일 선택기를 사용합니다.
 
-- Light에서 `Ctrl+1`~`Ctrl+9`로 해당 탭을 선택하고 `Ctrl+Tab`과 `Ctrl+Shift+Tab`으로 이동합니다. 탭을 끌어 순서를 바꾸거나 여러 탭 중 하나를 `Ctrl+Shift+M`으로 실행 취소 기록과 함께 새 Light 창에 옮깁니다.
+- Light에서 `Ctrl+1`~`Ctrl+9`로 해당 탭을 선택하고 `Ctrl+Tab`과 `Ctrl+Shift+Tab`으로 이동합니다. 탭이 여러 개일 때 `Ctrl+Shift+M`으로 현재 탭을 새 Light 창에 옮깁니다.
 - **Ctrl+Q**와 **Alt+F4**는 현재 창만 닫습니다. 기본 설정에서는 마지막 창을 닫으면 알림 영역에서 대기합니다. 아이콘을 클릭하면 마지막 창을 표시합니다. 오른쪽 클릭으로 원하는 모드를 열거나 **완전히 종료**할 수 있습니다.
 - 마지막 Light 창은 Pro가 열려 있어도 탭 순서, 활성 탭, 선택 위치와 미저장 초안을 따로 보관합니다. 다음 Light 실행 때 저장된 탭은 최신 파일을 읽고, 수정 중인 탭은 원본을 덮어쓰지 않고 복원합니다. 사라진 파일은 건너뛰고 알려 줍니다. 이전 버전의 Markdown 탭도 원문으로 복원합니다. `Ctrl+W`로 직접 닫은 문서와 실행 취소 기록은 복원하지 않습니다.
 - Light 창이 하나일 때 편집 후 약 2초가 지나면 Windows 사용자 계정으로 암호화한 `%LOCALAPPDATA%\NoteXX\session.dat`를 갱신합니다. 정상 종료 때 다시 기록합니다. Light 창이 여럿이면 마지막으로 사용한 Light 창을 복원하고 다른 창의 미저장 문서는 저장 여부를 묻습니다.
@@ -120,4 +127,4 @@ cargo test --locked -- --include-ignored
 
 패키징에는 WiX Toolset 3.14.1이 필요합니다. `-Package`를 사용하기 전에 [WiX 바이너리](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm)를 `.tools\wix`에 풉니다. GitHub 정식 릴리스의 태그는 `v1.4.0`, 설치 파일은 `NoteXX-1.4.0-x64.msi` 형식으로 Cargo.toml 버전과 일치해야 합니다. 패키징 시 생성되는 `dist/latest.json`을 MSI, 포터블 ZIP과 함께 정식 릴리스에 첨부하세요. 앱은 [최신 릴리스의 메타데이터](https://github.com/minjjKang/NoteXX/releases/latest/download/latest.json)를 직접 내려받습니다. MSI 파일이 변경되면 게시 전에 메타데이터도 다시 생성해야 합니다.
 
-위 선택 테스트에는 고유한 임시 App Paths 이름으로 Windows 셸의 실행 경로를 검사한 뒤 그 이름을 제거하는 과정이 포함됩니다. 실제 `notepad.exe` 연결은 건드리지 않습니다. 라이브러리 고지는 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)에 있습니다.
+위 선택 테스트 중 탭 이동 검사는 Windows 데스크톱에 테스트 창 세 개를 잠시 표시합니다. 셸 실행 경로 검사는 고유한 임시 App Paths 이름을 사용한 뒤 제거합니다. 실제 `notepad.exe` 연결은 건드리지 않습니다. 라이브러리 고지는 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)에 있습니다.

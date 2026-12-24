@@ -6,14 +6,13 @@ use crate::{
     document::wide_os,
     event,
     layout::Row,
-    notebook::{temporary_title, Position},
+    notebook::{temporary_title, Note, Position},
 };
 use std::ptr::null;
 use windows_sys::{core::w, Win32::UI::Shell::ShellExecuteW};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reload {
-    NewNote,
     OpenNote,
     Moved,
     Refresh,
@@ -68,8 +67,8 @@ impl Window {
     ) -> io::Result<()> {
         tab.view = view;
         if let Some(old) = self.tabs.pop() {
-            self.frame.set_editor(tab.edit);
-            old.edit.destroy();
+            self.frame.set_editor(tab.edit, tab.host);
+            old.destroy();
         }
         self.tabs.push(tab);
         self.tasks.borrow_mut().clear();
@@ -363,13 +362,9 @@ impl Window {
     /// keep its editor, selection and undo history.
     fn reload_notes(&mut self, target: &Path, why: Reload) -> io::Result<()> {
         let mut library = self.library.as_ref().unwrap().reload(target)?;
-        let view = if why == Reload::NewNote && self.view() == View::Preview {
-            View::Split
-        } else {
-            self.view()
-        };
+        let view = self.view();
         let exact = library.selected.note.is_some() && library.current() == target;
-        if !exact && matches!(why, Reload::OpenNote | Reload::NewNote) {
+        if !exact && why == Reload::OpenNote {
             return Err(io::Error::other(
                 "노트북에서 해당 노트를 찾을 수 없습니다. F5로 목록을 새로 고쳐 주세요.",
             ));
@@ -538,7 +533,10 @@ impl Window {
     }
 
     pub fn note_copy(&self) -> io::Result<(String, String)> {
-        let tab = &self.tabs[self.active];
+        Self::note_from_tab(&self.tabs[self.active])
+    }
+
+    fn note_from_tab(tab: &Tab) -> io::Result<(String, String)> {
         let name = tab.suggestion();
         let title = name
             .file_stem()
@@ -560,16 +558,56 @@ impl Window {
     }
 
     pub fn copy_into_book(&mut self, name: &str, text: &str) -> io::Result<()> {
-        if !self.flush_note(true)? {
-            return Ok(());
+        if self.flush_note(true)? {
+            self.save_note_copy(None, name, text)?;
+            self.frame.notice("현재 노트북에 사본을 저장했습니다.");
         }
-        let path = self
-            .library
-            .as_ref()
-            .unwrap()
-            .create_note(name, text, true)?;
-        self.reload_notes(&path, Reload::NewNote)?;
-        self.frame.notice("현재 노트북에 사본을 저장했습니다.");
+        Ok(())
+    }
+
+    pub(super) fn receive_tab(&mut self, tab: &Tab, book: Option<usize>) -> io::Result<bool> {
+        // Resolve any modal save conflict before reading the Light buffer.
+        // Cancellation must never cause the caller to discard the tab.
+        if !self.flush_note(true)? {
+            return Ok(false);
+        }
+        let (name, text) = Self::note_from_tab(tab)?;
+        self.save_note_copy(book, &name, &text)?;
+        let selection = tab.edit.selection();
+        self.source().select(selection.start, selection.end);
+        self.source().scroll_to(tab.source_position.get());
+        self.scroll();
+        self.frame.notice("Light 탭을 새 노트로 옮겼습니다.");
+        Ok(true)
+    }
+
+    fn save_note_copy(&mut self, book: Option<usize>, name: &str, text: &str) -> io::Result<()> {
+        let lib = self.library.as_ref().unwrap();
+        let book = book.unwrap_or(lib.selected.book);
+        let path = lib.create_note_in(book, name, text, true)?;
+        self.open_created(book, path, text)
+    }
+
+    // New notes and drops can update a single notebook without scanning or
+    // reopening unrelated files. Verify the saved text before switching.
+    fn open_created(&mut self, book: usize, path: PathBuf, expected: &str) -> io::Result<()> {
+        let (format, source, stamp) = document::load(&path)?;
+        if source != expected {
+            return Err(io::Error::other(
+                "저장한 노트 내용이 변경되었습니다. F5로 다시 확인해 주세요.",
+            ));
+        }
+        let note = Note::created(&path, &source)?;
+        let tab = self.make_tab(Some(path), format, source, Some(stamp))?;
+        let view = match self.view() {
+            View::Preview => View::Split,
+            v => v,
+        };
+        self.library.as_mut().unwrap().select_created(book, note);
+        self.clear_filter();
+        self.install_note(tab, view, true, true)?;
+        self.remember_note();
+        self.frame.focus_body();
         Ok(())
     }
 
@@ -696,19 +734,8 @@ impl Window {
             return Ok(());
         }
         if action == Lib::NewNote {
-            let view = match self.view() {
-                View::Preview => View::Split,
-                v => v,
-            };
-            let (path, note) = self.library.as_ref().unwrap().new_draft()?;
-            let (format, source, stamp) = document::load(&path)?;
-            let tab = self.make_tab(Some(path), format, source, Some(stamp))?;
-            self.library.as_mut().unwrap().select_draft(note);
-            self.clear_filter();
-            self.install_note(tab, view, true, true)?;
-            self.remember_note();
-            self.frame.focus_body();
-            return Ok(());
+            let lib = self.library.as_ref().unwrap();
+            return self.open_created(lib.selected.book, lib.new_draft()?, "");
         }
         let owner = self.hwnd();
         let lib = self.library.as_ref().unwrap();
@@ -979,6 +1006,114 @@ mod tests {
         assert_ne!(editor_path(&pro), path);
         assert!(!pro.dirty());
         assert_eq!(pro.count(), 1);
+    }
+
+    #[test]
+    fn drops_to_a_child_book_and_its_note_list_create_distinct_notes_from_live_text() {
+        let _guard = test_ui();
+        let (data, mut pro) = test_pro();
+        let parent_note = editor_path(&pro);
+        let folder = pro.library.as_ref().unwrap().create_child("회의").unwrap();
+        pro.library_command(Lib::Refresh).unwrap();
+        pro.source().replace("작성 중인 Pro 노트");
+        let mut light = test_window();
+        let external = data.0.join("안건.txt");
+        fs::write(&external, "원문\n").unwrap();
+        light.open(external.clone()).unwrap();
+        light.source().replace("수정한 ");
+        light.source().select(4, 6);
+        light.blank().unwrap();
+        light.source().replace("## 안건\r두 번째 초안");
+        let remaining = light.source().0;
+        assert!(light.transfer_tab(0, &mut pro, TabTarget::Book(1)).unwrap());
+        assert_eq!(
+            fs::read_to_string(&parent_note).unwrap(),
+            "작성 중인 Pro 노트"
+        );
+        assert_eq!(fs::read_to_string(&external).unwrap(), "원문\n");
+        assert_eq!(editor_path(&pro), folder.join("안건.md"));
+        assert_eq!(pro.source().selected().unwrap(), "원문");
+        assert_eq!(light.source().0, remaining);
+        assert_eq!(light.count(), 1);
+        assert!(light.dirty());
+
+        let filter = pro.frame.sidebar.as_ref().unwrap().filter;
+        unsafe {
+            SetWindowTextW(filter, wide("없는 검색어").as_ptr());
+        }
+        pro.filter_changed();
+        assert!(pro.library.as_ref().unwrap().visible.is_empty());
+        assert!(light.transfer_tab(0, &mut pro, TabTarget::Notes).unwrap());
+        assert!(light.empty_session());
+        assert_eq!(
+            fs::read_to_string(folder.join("안건.md")).unwrap(),
+            "수정한 원문\r\n"
+        );
+        assert_eq!(editor_path(&pro), folder.join("안건 (2).md"));
+        assert_eq!(pro.source().text().unwrap(), "## 안건\r두 번째 초안");
+        assert_eq!(
+            fs::read_to_string(editor_path(&pro)).unwrap(),
+            "## 안건\r\n두 번째 초안"
+        );
+        assert!(!pro.dirty());
+        assert_eq!(field_text(filter), "");
+        let lib = pro.library.as_ref().unwrap();
+        assert_eq!(lib.selected.book, 1);
+        assert_eq!(lib.visible.len(), 2);
+        assert_eq!(lib.book().notes.len(), 2);
+        assert_eq!(pro.count(), 1);
+    }
+
+    #[test]
+    fn dropping_on_open_pro_exits_settings_and_shows_the_new_note_title() {
+        let _guard = test_ui();
+        let (_data, mut pro) = test_pro();
+        pro.toggle_panel().unwrap();
+        let mut light = test_window();
+        light.source().replace("# 메모\r작업 내용");
+        assert!(light.transfer_tab(0, &mut pro, TabTarget::OpenPro).unwrap());
+        assert!(!pro.panel());
+        assert_eq!(field_text(pro.hwnd()), "메모 — NoteXX Pro");
+        assert_eq!(pro.source().text().unwrap(), "# 메모\r작업 내용");
+        assert!(light.empty_session());
+    }
+
+    #[test]
+    fn failed_pro_drops_preserve_both_editors_and_the_selected_book() {
+        let _guard = test_ui();
+        let (_data, mut pro) = test_pro();
+        let folder = pro.library.as_ref().unwrap().create_child("대상").unwrap();
+        pro.library_command(Lib::Refresh).unwrap();
+        let old_note = editor_path(&pro);
+        let mut light = test_window();
+        let source = light.source();
+        source.replace("메모");
+        source.replace(" ✨");
+        source.select(0, 2);
+        let previous = pro.source();
+        previous.replace("저장할 수 없는 문자 📕");
+        pro.edit_command(Cmd::Encoding(document::Encoding::Korean))
+            .unwrap();
+        assert!(light.transfer_tab(0, &mut pro, TabTarget::Book(1)).is_err());
+        assert!(pro.dirty());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        pro.edit_command(Cmd::Encoding(document::Encoding::Utf8))
+            .unwrap();
+        fs::remove_dir(&folder).unwrap();
+        for index in [1, usize::MAX] {
+            assert!(light
+                .transfer_tab(0, &mut pro, TabTarget::Book(index))
+                .is_err());
+        }
+        assert_eq!(editor_path(&pro), old_note);
+        assert_eq!(pro.source().0, previous.0);
+        assert_eq!(previous.text().unwrap(), "저장할 수 없는 문자 📕");
+        assert_eq!(light.source().0, source.0);
+        assert_eq!(source.text().unwrap(), "메모 ✨");
+        assert_eq!(source.selected().unwrap(), "메모");
+        assert!(light.dirty());
+        light.edit_command(Cmd::Undo).unwrap();
+        assert_eq!(source.text().unwrap(), "메모");
     }
 
     #[test]

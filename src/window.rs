@@ -7,7 +7,7 @@ use crate::{
     document::{self, wide, Format, Stamp},
     edit::{Edit, TextIndex, EM_REDO},
     frame::Frame,
-    layout::TabFace,
+    layout::{TabFace, TabTarget},
     markdown,
     notebook::Library,
     paint::Palette,
@@ -21,7 +21,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     UI::{
-        Controls::{EM_SETSEL, EM_UNDO},
+        Controls::{EM_CANUNDO, EM_SETSEL, EM_UNDO},
         Input::KeyboardAndMouse::{GetFocus, SetFocus},
         WindowsAndMessaging::*,
     },
@@ -31,6 +31,8 @@ const PREVIEW_LIMIT: i32 = 2 * 1024 * 1024;
 
 struct Tab {
     edit: Edit,
+    // Direct child of the frame. Pro doesn't need a separate container.
+    host: HWND,
     path: Option<PathBuf>,
     untitled: String,
     stamp: Option<Stamp>,
@@ -62,6 +64,10 @@ impl Baseline {
 }
 
 impl Tab {
+    fn destroy(self) {
+        unsafe { DestroyWindow(self.host) };
+    }
+
     fn dirty(&self) -> bool {
         (self.path.is_some() && self.stamp.is_none())
             || self.baseline.as_ref().is_none_or(|b| {
@@ -110,6 +116,7 @@ impl Tab {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| self.untitled.clone());
         TabFace {
+            editor: self.edit.0,
             name,
             hint,
             dirty: self.dirty(),
@@ -215,6 +222,9 @@ impl Window {
     pub fn source(&self) -> Edit {
         self.tabs[self.active].edit
     }
+    pub fn editor_index(&self, editor: HWND) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.edit.0 == editor)
+    }
     pub fn view(&self) -> View {
         self.tabs[self.active].view
     }
@@ -288,8 +298,8 @@ impl Window {
         self.remember_positions();
         if replace {
             let previous = std::mem::replace(&mut self.tabs[self.active], tab);
-            self.frame.set_editor(edit);
-            previous.edit.destroy();
+            self.frame.set_editor(edit, self.tabs[self.active].host);
+            previous.destroy();
         } else {
             self.tabs.push(tab);
             self.active = self.tabs.len() - 1;
@@ -311,15 +321,12 @@ impl Window {
         let cfg = self.frame.screen.borrow().settings;
         let dark = self.frame.screen.borrow().dark;
         let c = Palette::new(dark);
-        let edit = match self.mode() {
-            Mode::Light => Edit::plain(self.hwnd())?,
-            Mode::Pro => Edit::create(self.hwnd(), false)?,
-        };
+        let (edit, host) = self.frame.create_editor()?;
         edit.palette(dark, c.paper, c.ink, Some(cfg.font));
         edit.wrap(cfg.wrap);
         edit.spacing();
         if let Err(e) = edit.set_source(&source) {
-            edit.destroy();
+            unsafe { DestroyWindow(host) };
             return Err(e);
         }
         edit.zoom(cfg.zoom);
@@ -328,6 +335,7 @@ impl Window {
         let baseline = Baseline::new(&format, source, edit.len());
         Ok(Tab {
             edit,
+            host,
             path,
             untitled,
             stamp,
@@ -357,16 +365,26 @@ impl Window {
         }
     }
     fn refresh(&self, reset: bool) -> io::Result<()> {
-        self.index.borrow_mut().invalidate();
-        let tab = &self.tabs[self.active];
         self.frame.cancel_preview();
-        if self.has_document() && matches!(tab.view, View::Split | View::Preview) {
+        if self.has_document() && matches!(self.view(), View::Split | View::Preview) {
             self.ensure_preview()?;
         }
-        self.frame.set_editor(tab.edit);
+        self.sync_editor(false);
+        if self.view() != View::Write {
+            self.render(reset)?;
+        }
+        Ok(())
+    }
+    fn sync_editor(&self, keep_panel: bool) {
+        self.index.borrow_mut().invalidate();
+        let tab = &self.tabs[self.active];
+        self.frame.set_editor(tab.edit, tab.host);
         tab.edit.zoom(self.frame.screen.borrow().settings.zoom);
         let faces: Vec<_> = self.tabs.iter().map(Tab::face).collect();
-        self.title(&faces[self.active]);
+        self.frame.screen.borrow_mut().panel = keep_panel;
+        if !keep_panel {
+            self.title(&faces[self.active]);
+        }
         {
             let mut screen = self.frame.screen.borrow_mut();
             if let Some(pro) = &mut screen.pro {
@@ -377,8 +395,11 @@ impl Window {
             if screen.settings_open {
                 screen.tabs.push(Self::settings_face());
             }
-            screen.active = self.active;
-            screen.panel = false;
+            screen.active = if keep_panel {
+                self.count()
+            } else {
+                self.active
+            };
             if !screen.settings_open {
                 screen.font_page = false;
             }
@@ -392,13 +413,9 @@ impl Window {
         }
         self.frame.reflow();
         self.status();
-        if tab.view != View::Write {
-            self.render(reset)?;
-        }
-        Ok(())
     }
     pub fn content_changed(&self, child: HWND) {
-        let Some(i) = self.tabs.iter().position(|t| t.edit.0 == child) else {
+        let Some(i) = self.editor_index(child) else {
             return;
         };
         self.tabs[i].check_baseline(false);
@@ -487,34 +504,96 @@ impl Window {
         self.activate(to)
     }
     pub fn detach(&mut self, cfg: Settings, offset: usize) -> io::Result<Self> {
-        if self.count() < 2 {
+        if self.mode() != Mode::Light || self.count() < 2 {
             return Err(io::Error::other("탭이 두 개 이상일 때 이동할 수 있습니다."));
         }
-        // Both frames live on the same UI thread. Move the native editor so
-        // that undo history, composition, selections and unsaved text follow it.
-        let mut other = Self::new(cfg, offset)?;
-        self.remember_positions();
-        if unsafe { SetParent(self.source().0, other.hwnd()) }.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        // After reparenting, neither window may be dropped on a preview error.
-        let moved = self.tabs.remove(self.active);
-        let blank = std::mem::replace(&mut other.tabs[0], moved);
-        self.active = self.active.min(self.count() - 1);
-        self.frame.set_editor(self.source());
-        other.frame.set_editor(other.source());
-        blank.edit.destroy();
-        for window in [&mut *self, &mut other] {
-            if window.refresh(true).is_err() {
-                window.tabs[window.active].view = View::Write;
-                let _ = window.refresh(true);
-                window
-                    .frame
-                    .notice("미리보기를 불러오지 못해 편집 보기로 열었습니다.");
-            }
-            window.restore_positions();
-        }
+        let mut other = Self::empty(cfg, offset, None)?;
+        self.transfer_tab(self.active, &mut other, TabTarget::Insert(0))?;
         Ok(other)
+    }
+
+    pub fn transfer_tab(
+        &mut self,
+        from: usize,
+        other: &mut Self,
+        target: TabTarget,
+    ) -> io::Result<bool> {
+        if self.mode() != Mode::Light || from >= self.count() {
+            return Ok(false);
+        }
+        let tab = &self.tabs[from];
+        if let TabTarget::Insert(slot) = target {
+            if other.mode() != Mode::Light || slot > other.count() {
+                return Ok(false);
+            }
+            if tab
+                .path
+                .as_deref()
+                .and_then(|p| other.path_index(p))
+                .is_some()
+            {
+                return Err(io::Error::other("대상 창에서 이미 열려 있는 파일입니다."));
+            }
+            other.remember_positions();
+        } else if other.mode() != Mode::Pro {
+            return Ok(false);
+        }
+
+        // Prepare a replacement before committing. Even the last document can
+        // leave a Light window, and a failed transfer must leave it untouched.
+        self.remember_positions();
+        let spare = (self.count() == 1)
+            .then(|| self.make_tab(None, Format::default(), String::new(), None))
+            .transpose()?;
+        let result = match target {
+            TabTarget::Insert(_) => {
+                // Moving the native control preserves selection and undo/redo.
+                if unsafe { SetParent(tab.host, other.hwnd()) }.is_null() {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(true)
+                }
+            }
+            TabTarget::Book(book) => other.receive_tab(tab, Some(book)),
+            TabTarget::Notes | TabTarget::OpenPro => other.receive_tab(tab, None),
+        };
+        if !matches!(result, Ok(true)) {
+            if let Some(blank) = spare {
+                blank.destroy();
+            }
+            return result;
+        }
+
+        // Both Light frames can now update without any further fallible I/O.
+        let moved = self.tabs.remove(from);
+        if let Some(blank) = spare {
+            self.tabs.push(blank);
+        }
+        self.active = (self.active - usize::from(from < self.active)).min(self.count() - 1);
+        self.sync_editor(self.panel());
+        if !self.panel() {
+            self.restore_positions();
+        }
+        if let TabTarget::Insert(slot) = target {
+            let reuse = other.empty_session()
+                && !other.source().command(EM_CANUNDO)
+                && !other.source().command(crate::edit::EM_CANREDO);
+            let blank = if reuse {
+                Some(std::mem::replace(&mut other.tabs[0], moved))
+            } else {
+                other.tabs.insert(slot, moved);
+                None
+            };
+            other.active = if reuse { 0 } else { slot };
+            other.sync_editor(false);
+            if let Some(blank) = blank {
+                blank.destroy();
+            }
+            other.restore_positions();
+        } else {
+            moved.destroy();
+        }
+        Ok(true)
     }
 
     pub fn close_tab(&mut self, i: usize) -> io::Result<bool> {
@@ -554,7 +633,7 @@ impl Window {
             self.active.min(self.count() - 1)
         };
         let result = self.activate(target);
-        removed.edit.destroy();
+        removed.destroy();
         result?;
         if panel {
             self.toggle_panel()?;
@@ -1516,6 +1595,162 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn moving_an_inactive_tab_between_light_windows_keeps_file_state_and_native_history() {
+        let _guard = crate::edit::test_ui();
+        let data = crate::notebook::tests::Scratch::new();
+        let path = data.0.join("안건.txt");
+        let original = "\u{feff}안건\r\n둘째\n";
+        std::fs::write(&path, original).unwrap();
+        let mut source = test_window();
+        source.open(path.clone()).unwrap();
+        let moving = source.source();
+        moving.replace("수정 ");
+        moving.select(3, 5);
+        source.blank().unwrap();
+        let current = source.source();
+        current.replace("남는 초안");
+
+        let mut dest = test_window();
+        dest.source().replace("앞");
+        dest.blank().unwrap();
+        dest.source().replace("뒤");
+        dest.toggle_panel().unwrap();
+        assert!(source
+            .transfer_tab(0, &mut dest, TabTarget::Insert(1))
+            .unwrap());
+        assert_eq!(source.count(), 1);
+        assert_eq!(source.source().0, current.0);
+        assert_eq!(source.current(), 0);
+        assert_eq!(current.text().unwrap(), "남는 초안");
+        assert_eq!(dest.count(), 3);
+        assert_eq!(dest.current(), 1);
+        assert!(dest.frame.screen.borrow().settings_open);
+        assert!(!dest.panel());
+        assert_eq!(dest.tabs[0].edit.text().unwrap(), "앞");
+        assert_eq!(dest.tabs[2].edit.text().unwrap(), "뒤");
+        assert_eq!(dest.path_index(&path), Some(1));
+        assert_eq!(dest.source().0, moving.0);
+        assert_eq!(unsafe { GetAncestor(moving.0, GA_ROOT) }, dest.hwnd());
+        assert_eq!(moving.selected().unwrap(), "안건");
+        assert_eq!(dest.tabs[1].format.eol_name(), "혼합");
+        assert_eq!(dest.tabs[1].format.encoding, document::Encoding::Utf8Bom);
+        assert!(dest.tabs[1].dirty());
+        drop(source);
+        dest.edit_command(Cmd::Undo).unwrap();
+        assert!(!dest.tabs[1].dirty());
+        dest.edit_command(Cmd::Redo).unwrap();
+        assert_eq!(moving.text().unwrap(), "수정 안건\r둘째\r");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert!(dest.save(false).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "\u{feff}수정 안건\r\n둘째\n"
+        );
+    }
+
+    #[test]
+    fn moving_the_same_editor_twice_keeps_notifications_after_closing_both_sources() {
+        use crate::event::{pop, Event};
+        let _guard = crate::edit::test_ui();
+        let mut first = test_window();
+        let mut second = test_window();
+        let mut last = test_window();
+        let editor = first.source();
+        let parent = unsafe { GetParent(editor.0) };
+        assert!(first
+            .transfer_tab(0, &mut second, TabTarget::Insert(0))
+            .unwrap());
+        drop(first);
+        assert!(second
+            .transfer_tab(0, &mut last, TabTarget::Insert(0))
+            .unwrap());
+        drop(second);
+        assert_eq!(unsafe { GetParent(editor.0) }, parent);
+        assert_eq!(unsafe { GetParent(parent) }, last.hwnd());
+        while pop().is_some() {}
+        editor.replace("마지막 창");
+        editor.select(0, 3);
+        let mut changed = false;
+        let mut selected = false;
+        while let Some((owner, event)) = pop() {
+            assert_eq!(owner, last.hwnd());
+            match event {
+                Event::Content(child) => {
+                    assert_eq!(child, editor.0);
+                    last.content_changed(child);
+                    changed = true;
+                }
+                Event::Cursor => selected = true,
+                _ => (),
+            }
+        }
+        assert!(changed && selected);
+        assert_eq!(last.frame.screen.borrow().tabs[0].name, "마지막 창");
+        assert!(last.frame.screen.borrow().tabs[0].dirty);
+        assert_eq!(last.source().selected().unwrap(), "마지막");
+    }
+
+    #[test]
+    fn last_tab_leaves_a_blank_and_reuses_only_a_pristine_destination() {
+        let _guard = crate::edit::test_ui();
+        let mut first = test_window();
+        let mut second = test_window();
+        let ed = first.source();
+        ed.replace("첫 글");
+        first.toggle_panel().unwrap();
+        assert!(!first
+            .transfer_tab(1, &mut second, TabTarget::Insert(0))
+            .unwrap());
+        assert!(first
+            .transfer_tab(0, &mut second, TabTarget::Insert(1))
+            .unwrap());
+        assert!(first.empty_session() && first.panel());
+        assert_eq!(first.current(), 1);
+        assert_eq!(second.count(), 1);
+        assert_eq!(second.source().0, ed.0);
+        first.toggle_panel().unwrap();
+        first.source().replace("다시 실행");
+        first.edit_command(Cmd::Undo).unwrap();
+        assert!(first.empty_session());
+        assert!(second
+            .transfer_tab(0, &mut first, TabTarget::Insert(0))
+            .unwrap());
+        assert_eq!(first.count(), 2);
+        assert_eq!(first.source().0, ed.0);
+        first.select(1).unwrap();
+        first.edit_command(Cmd::Redo).unwrap();
+        assert_eq!(first.source().text().unwrap(), "다시 실행");
+        assert!(second.empty_session());
+    }
+
+    #[test]
+    fn duplicate_file_and_invalid_destinations_do_not_discard_either_buffer() {
+        let _guard = crate::edit::test_ui();
+        let data = crate::notebook::tests::Scratch::new();
+        let path = data.0.join("같은 파일.txt");
+        std::fs::write(&path, "원문").unwrap();
+        let mut first = test_window();
+        let mut second = test_window();
+        first.open(path.clone()).unwrap();
+        second.open(path).unwrap();
+        first.source().replace("첫 ");
+        second.source().replace("둘 ");
+        assert!(first
+            .transfer_tab(0, &mut second, TabTarget::Insert(1))
+            .is_err());
+        for target in [TabTarget::Insert(2), TabTarget::Book(0), TabTarget::Notes] {
+            assert!(!first.transfer_tab(0, &mut second, target).unwrap());
+        }
+        assert_eq!(first.source().text().unwrap(), "첫 원문");
+        assert_eq!(second.source().text().unwrap(), "둘 원문");
+        assert!(first.dirty() && second.dirty());
+        assert_eq!(
+            unsafe { GetAncestor(first.source().0, GA_ROOT) },
+            first.hwnd()
+        );
+    }
+
+    #[test]
     fn moving_a_tab_preserves_unsaved_text_and_native_undo() {
         let _guard = crate::edit::test_ui();
         let mut w = test_window();
@@ -1534,7 +1769,7 @@ pub(crate) mod tests {
         assert_eq!(w.source().0, original.0);
         assert_eq!(w.source().text().unwrap(), "남아 있는 초안");
         assert!(w.dirty() && second.dirty());
-        assert_eq!(unsafe { GetParent(moving.0) }, second.hwnd());
+        assert_eq!(unsafe { GetAncestor(moving.0, GA_ROOT) }, second.hwnd());
         assert_eq!(second.source().0, moving.0);
         assert_eq!(second.source().selected().unwrap(), "한글");
         assert_eq!(second.view(), View::Write);

@@ -2,7 +2,7 @@ mod library;
 use crate::{
     command::{Cmd, Menu, Search, View},
     document::wide,
-    layout::{Display, Layout, Rect, Scale},
+    layout::{Display, Layout, Rect, Scale, TabTarget},
     markdown::Mark,
     settings::Theme,
 };
@@ -153,6 +153,8 @@ pub struct PaintState<'a> {
     pub fonts: &'a Fonts,
     pub hover: Option<Cmd>,
     pub pressed: Option<Cmd>,
+    pub dragging: bool,
+    pub tab_target: Option<TabTarget>,
     pub focus: Option<Cmd>,
     pub maximized: bool,
     pub snapped: bool,
@@ -365,7 +367,22 @@ impl Canvas<'_> {
                     );
                 }
                 let left = Rect::new(p(17), r.y, right - width - p(22), r.h);
-                if d.notice.is_empty() {
+                let destination = d.pro.as_ref().and_then(|view| match ui.tab_target {
+                    Some(TabTarget::Book(i)) => {
+                        view.books.get(i).map(|b| b.name.replace('\\', " › "))
+                    }
+                    Some(TabTarget::Notes) => Some(view.book.clone()),
+                    _ => None,
+                });
+                if let Some(book) = destination {
+                    self.text(
+                        left,
+                        &format!("새 노트로 이동  ·  {book}"),
+                        f.medium,
+                        c.accent,
+                        DT_LEFT,
+                    );
+                } else if d.notice.is_empty() {
                     let status = if !d.has_document() {
                         "새 노트  Ctrl+N     ·     새 노트북  Ctrl+Shift+N".into()
                     } else if r.w < p(545) {
@@ -382,6 +399,11 @@ impl Canvas<'_> {
         for &(cmd, r) in &l.buttons {
             if r.y < bottom && r.bottom() > top {
                 self.button(cmd, r);
+            }
+        }
+        if let Some(TabTarget::Insert(slot)) = ui.tab_target {
+            if let Some(marker) = l.tab_marker(slot) {
+                self.round(marker, 2, c.accent);
             }
         }
         if let Some(r) = ui.focus.and_then(|cmd| l.button(cmd)) {
@@ -703,7 +725,9 @@ impl Canvas<'_> {
             Cmd::Tab(index) => {
                 let tab = &d.tabs[index];
                 let active = index == d.active;
-                if active {
+                if pressed && ui.dragging {
+                    self.round(r.inset(1, p(2)), 7, c.soft);
+                } else if active {
                     self.round(r, 9, c.base);
                     self.rect(
                         Rect::new(r.x, r.mid_y(), r.w, r.bottom() - r.mid_y()),
@@ -718,7 +742,13 @@ impl Canvas<'_> {
                     Rect::new(r.x + p(15), r.y, r.w - p(49), r.h),
                     &tab.name,
                     if active { f.medium } else { f.text },
-                    if active { c.ink } else { c.dim },
+                    if pressed && ui.dragging {
+                        c.accent
+                    } else if active {
+                        c.ink
+                    } else {
+                        c.dim
+                    },
                     DT_LEFT,
                 );
             }

@@ -25,7 +25,11 @@ pub fn draw_row(item: &DRAWITEMSTRUCT, ui: &PaintState<'_>, book: bool) {
     let bounds = Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top);
     canvas.rect(bounds, if book { c.base } else { c.paper });
     let area = bounds.inset(p(7), p(2));
-    if selected {
+    let target = book && ui.tab_target == Some(TabTarget::Book(item.itemID as usize));
+    if target {
+        canvas.round(area, 6, c.accent);
+        canvas.round(area.inset(p(2), p(2)), 5, c.soft);
+    } else if selected {
         canvas.round(area, 6, c.soft);
         canvas.round(
             Rect::new(area.x, area.mid_y() - p(9), p(3), p(18)),
@@ -33,7 +37,7 @@ pub fn draw_row(item: &DRAWITEMSTRUCT, ui: &PaintState<'_>, book: bool) {
             c.accent,
         );
     }
-    let ink = if selected { c.accent } else { c.ink };
+    let ink = if selected || target { c.accent } else { c.ink };
     let f = ui.fonts;
     if book {
         let depth = row.name.matches('\\').count() as i32;
@@ -42,13 +46,13 @@ pub fn draw_row(item: &DRAWITEMSTRUCT, ui: &PaintState<'_>, book: bool) {
         canvas.icon(
             Rect::new(area.x + p(6), area.y, p(25), area.h),
             "\u{e82d}",
-            if selected { ink } else { c.dim },
+            if selected || target { ink } else { c.dim },
         );
         let count_width = p(11 + 7 * row.detail.len() as i32);
         canvas.text(
             Rect::new(area.x + p(35), area.y, area.w - p(39) - count_width, area.h),
             row.name.rsplit('\\').next().unwrap(),
-            if selected { f.medium } else { f.text },
+            if selected || target { f.medium } else { f.text },
             ink,
             DT_LEFT,
         );
@@ -172,6 +176,18 @@ impl Canvas<'_> {
                 "\u{e721}",
                 c.dim,
             );
+            if ui.tab_target == Some(TabTarget::Notes) {
+                // The populated list is a child HWND, so draw around it in
+                // the pane's gutters instead of painting under its rows.
+                let list = panes.note_list;
+                let w = p(2);
+                self.rect(Rect::new(list.x - w, list.y, w, list.h), c.accent);
+                self.rect(Rect::new(list.right(), list.y, w, list.h), c.accent);
+                self.rect(
+                    Rect::new(list.x - w, list.y - w, list.w + 2 * w, w),
+                    c.accent,
+                );
+            }
             if view.notes.is_empty() {
                 let label = if view.filtering {
                     "검색 결과가 없습니다."
@@ -274,6 +290,16 @@ impl Canvas<'_> {
             );
         };
         match cmd {
+            Cmd::OpenPro if ui.dragging || ui.tab_target == Some(TabTarget::OpenPro) => {
+                let ready = ui.tab_target == Some(TabTarget::OpenPro);
+                self.round(r, 6, if ready { c.accent } else { c.soft });
+                self.center(
+                    r,
+                    "Pro로 이동",
+                    f.medium,
+                    if ready { c.paper } else { c.accent },
+                );
+            }
             Cmd::OpenPro => {
                 self.round(r, 6, if hot { c.accent } else { c.soft });
                 labeled_icon("\u{e82d}", "Pro 열기", if hot { c.paper } else { c.accent });
@@ -290,7 +316,9 @@ impl Canvas<'_> {
                 if hot {
                     self.round(r.inset(p(2), p(2)), 5, c.soft);
                 }
-                let label = if r.w > p(120) {
+                let label = if ui.tab_target == Some(TabTarget::Notes) && r.w > p(120) {
+                    "새 노트로 이동"
+                } else if r.w > p(120) {
                     "새 노트   Ctrl+N"
                 } else {
                     "새 노트"
@@ -316,7 +344,15 @@ impl Canvas<'_> {
                 } else {
                     ("\u{e8a5}", view.note.as_deref().unwrap_or("노트 선택"))
                 };
-                self.round(r, 6, bg);
+                self.round(
+                    r,
+                    6,
+                    if ui.tab_target == Some(TabTarget::Notes) {
+                        c.soft
+                    } else {
+                        bg
+                    },
+                );
                 self.icon(Rect::new(r.x + p(4), r.y, p(28), r.h), glyph, c.accent);
                 self.text(
                     Rect::new(r.x + p(35), r.y, r.w - p(58), r.h),

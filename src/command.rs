@@ -210,7 +210,7 @@ impl Cmd {
         match self {
             New => "새 탭 (Ctrl+T)",
             NewWindow => "새 Light 창",
-            OpenPro => "Pro 노트북 열기 (Ctrl+Shift+O)",
+            OpenPro => "Pro 열기 (Ctrl+Shift+O)\n탭을 여기에 놓으면 Pro의 새 노트로 이동합니다.",
             Library(LibraryCmd::NewBook) => "새 노트북 (Ctrl+Shift+N)",
             Library(LibraryCmd::NewNote) => "새 노트 (Ctrl+N)",
             Library(LibraryCmd::RenameNote) => "노트 제목 변경 (F2)",

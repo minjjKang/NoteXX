@@ -57,6 +57,29 @@ pub fn temporary_title(text: &str) -> String {
 }
 
 impl Note {
+    fn from_file(file: String, modified: u64, auto_title: impl FnOnce(&str) -> String) -> Self {
+        let stem = Path::new(&file).file_stem().unwrap().to_str().unwrap();
+        let automatic = automatic(stem);
+        let title = if automatic {
+            auto_title(&file)
+        } else {
+            stem.to_owned()
+        };
+        Self {
+            title,
+            file,
+            automatic,
+            body: None,
+            modified,
+        }
+    }
+
+    pub fn created(path: &Path, text: &str) -> io::Result<Self> {
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        let modified = fs::metadata(path)?.last_write_time();
+        Ok(Self::from_file(file, modified, |_| temporary_title(text)))
+    }
+
     pub fn explicit_title(&self) -> &str {
         if self.automatic {
             ""
@@ -273,22 +296,11 @@ impl Library {
                     .extension()
                     .is_some_and(|s| s.eq_ignore_ascii_case("md"))
                 {
-                    let title = path.file_stem().unwrap().to_string_lossy().into_owned();
-                    let automatic = automatic(&title);
-                    let title = if automatic {
-                        document::load(&root.join(&name).join(&file))
+                    notes.push(Note::from_file(file, modified, |file| {
+                        document::load(&root.join(&name).join(file))
                             .map(|(_, text, _)| temporary_title(&text))
                             .unwrap_or_else(|_| "제목 없음".into())
-                    } else {
-                        title
-                    };
-                    notes.push(Note {
-                        automatic,
-                        body: None,
-                        title,
-                        file,
-                        modified,
-                    });
+                    }));
                 }
             }
             children.sort_by_cached_key(|name| std::cmp::Reverse(name.to_lowercase()));
@@ -469,22 +481,23 @@ impl Library {
         let path = unique_path(&self.folder(), "새 노트북", "")?;
         Ok(path.file_name().unwrap().to_string_lossy().into_owned())
     }
-    pub fn new_draft(&self) -> io::Result<(PathBuf, Note)> {
-        let stem = Self::draft_name();
-        let path = self.create_note(&stem, "", false)?;
-        let note = Note {
-            title: temporary_title(""),
-            file: format!("{stem}.md"),
-            automatic: true,
-            body: None,
-            modified: fs::metadata(&path)?.last_write_time(),
-        };
-        Ok((path, note))
+    pub fn new_draft(&self) -> io::Result<PathBuf> {
+        self.create_note(&Self::draft_name(), "", false)
     }
     // Only switch after the editor for the new file has been created successfully.
-    pub fn select_draft(&mut self, note: Note) {
-        self.books[self.selected.book].notes.insert(0, note);
-        self.selected.note = Some(0);
+    pub fn select_created(&mut self, book: usize, note: Note) {
+        let notes = &mut self.books[book].notes;
+        // An externally deleted note may still be listed under the same name.
+        if let Some(i) = notes.iter().position(|old| old.file == note.file) {
+            if let Some(body) = notes.remove(i).body {
+                self.cached_bytes -= body.len();
+            }
+        }
+        notes.insert(0, note);
+        self.selected = Position {
+            book,
+            note: Some(0),
+        };
         self.filter("");
     }
 
@@ -512,10 +525,16 @@ impl Library {
         fs::remove_dir(self.folder())
     }
     pub fn create_note(&self, input: &str, text: &str, copy: bool) -> io::Result<PathBuf> {
-        let folder = self.validate(Position {
-            book: self.selected.book,
-            note: None,
-        })?;
+        self.create_note_in(self.selected.book, input, text, copy)
+    }
+    pub fn create_note_in(
+        &self,
+        book: usize,
+        input: &str,
+        text: &str,
+        copy: bool,
+    ) -> io::Result<PathBuf> {
+        let folder = self.check_book(book)?;
         let path = if copy {
             // A Light draft's first line can be a reserved Windows name.
             let title = checked_title(input).unwrap_or("새 노트");
@@ -559,14 +578,17 @@ impl Library {
     }
     pub fn move_note(&self, book: usize, title: &str) -> io::Result<PathBuf> {
         let source = self.checked_note()?;
-        self.books
-            .get(book)
-            .ok_or_else(|| io::Error::other("노트북을 찾을 수 없습니다."))?;
-        let folder = self.validate(Position { book, note: None })?;
+        let folder = self.check_book(book)?;
         move_without_replacing(
             &source,
             folder.join(format!("{}.md", checked_title(title)?)),
         )
+    }
+    fn check_book(&self, book: usize) -> io::Result<PathBuf> {
+        self.books
+            .get(book)
+            .ok_or_else(|| io::Error::other("노트북을 찾을 수 없습니다."))?;
+        self.validate(Position { book, note: None })
     }
     fn checked_note(&self) -> io::Result<PathBuf> {
         if self.selected.note.is_none() {

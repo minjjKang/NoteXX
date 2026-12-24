@@ -4,7 +4,7 @@ use crate::{
     markdown::Mark,
     settings::{Settings, Theme},
 };
-use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Foundation::{HWND, RECT};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -63,9 +63,19 @@ impl Default for Scale {
 
 #[derive(Default, Debug, Clone)]
 pub struct TabFace {
+    pub editor: HWND,
     pub name: String,
     pub hint: String,
     pub dirty: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabTarget {
+    /// Gap in the destination strip, before removing the dragged tab.
+    Insert(usize),
+    Book(usize),
+    Notes,
+    OpenPro,
 }
 
 #[derive(Clone)]
@@ -95,6 +105,7 @@ pub struct NotebookView {
 pub struct Display {
     pub pro: Option<NotebookView>,
     pub tabs: Vec<TabFace>,
+    pub tab_start: Option<usize>,
     pub active: usize,
     pub view: View,
     pub search: Search,
@@ -174,6 +185,54 @@ impl Layout {
             .rev()
             .find_map(|(c, r)| r.hit(x, y).then_some(*c))
     }
+    pub fn visible_tabs(&self) -> impl DoubleEndedIterator<Item = (usize, Rect)> + '_ {
+        self.buttons.iter().filter_map(|&(cmd, rect)| match cmd {
+            Cmd::Tab(index) => Some((index, rect)),
+            _ => None,
+        })
+    }
+
+    pub fn light_target(
+        &self,
+        x: i32,
+        y: i32,
+        from: Option<usize>,
+        documents: usize,
+    ) -> Option<TabTarget> {
+        if self.hit(x, y) == Some(Cmd::OpenPro) {
+            return Some(TabTarget::OpenPro);
+        }
+        if from.is_none() && self.editor.hit(x, y) && !self.overlay.hit(x, y) {
+            return Some(TabTarget::Insert(documents));
+        }
+        if !self.title.hit(x, y) || x >= self.button(Cmd::Minimize)?.x {
+            return None;
+        }
+        // Within one strip, dropping on a tab still moves to that tab's
+        // position. Incoming tabs can be inserted on either side of a title.
+        let mut slot = 0;
+        for (index, rect) in self.visible_tabs() {
+            if index >= documents {
+                return Some(TabTarget::Insert(documents));
+            }
+            if x < rect.x {
+                return Some(TabTarget::Insert(index));
+            }
+            if x < rect.right() {
+                let after = from.map_or(x >= rect.mid_x(), |start| start < index);
+                return Some(TabTarget::Insert(index + usize::from(after)));
+            }
+            slot = index + 1;
+        }
+        Some(TabTarget::Insert(slot))
+    }
+
+    pub fn tab_marker(&self, slot: usize) -> Option<Rect> {
+        let (_, last) = self.visible_tabs().next_back()?;
+        let x = self.button(Cmd::Tab(slot)).map_or(last.right(), |r| r.x);
+        let w = self.scale.px(3);
+        Some(Rect::new(x - w / 2, last.y, w, last.h - self.scale.px(2)))
+    }
     fn add(&mut self, cmd: Cmd, rect: Rect) {
         self.buttons.push((cmd, rect));
     }
@@ -209,7 +268,10 @@ impl Layout {
             let available = usable - if overflow { p(34) } else { 0 };
             let fit = (available / p(126)).max(1) as usize;
             let shown = count.min(fit);
-            let start = (d.active + 1).saturating_sub(shown).min(count - shown);
+            let start = d
+                .tab_start
+                .unwrap_or_else(|| (d.active + 1).saturating_sub(shown))
+                .min(count - shown);
             let tab_width = (available / shown.max(1) as i32).min(p(222));
             for i in start..start + shown {
                 let r = Rect::new(x, p(7), tab_width - p(2), l.title.h - p(7));
@@ -623,6 +685,53 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_drop_slots_include_gaps_but_never_follow_settings_or_caption_buttons() {
+        for dpi in [96, 120, 144, 192, 240] {
+            let scale = Scale(dpi);
+            let mut d = Display {
+                tabs: vec![TabFace::default(); 4],
+                settings_open: true,
+                ..Default::default()
+            };
+            let l = Layout::build(scale.px(1130), scale.px(580), scale, &d);
+            let tab = l.button(Cmd::Tab(1)).unwrap();
+            let slot = |x, from| l.light_target(x, tab.mid_y(), from, 3);
+            assert_eq!(slot(tab.x - 1, Some(0)), Some(TabTarget::Insert(1)));
+            assert_eq!(slot(tab.x + 8, Some(0)), Some(TabTarget::Insert(2)));
+            assert_eq!(slot(tab.x + 8, None), Some(TabTarget::Insert(1)));
+            assert_eq!(slot(tab.mid_x(), Some(0)), Some(TabTarget::Insert(2)));
+            assert_eq!(slot(tab.mid_x(), Some(2)), Some(TabTarget::Insert(1)));
+            let close = l.button(Cmd::CloseTab(1)).unwrap();
+            assert_eq!(slot(close.mid_x(), None), Some(TabTarget::Insert(2)));
+            assert_eq!(
+                slot(l.button(Cmd::New).unwrap().mid_x(), None),
+                Some(TabTarget::Insert(3))
+            );
+            assert_eq!(slot(l.button(Cmd::Minimize).unwrap().x, None), None);
+            assert_eq!(l.tab_marker(1).unwrap().mid_x(), tab.x);
+            let (x, y) = (l.editor.mid_x(), l.editor.mid_y());
+            assert_eq!(l.light_target(x, y, Some(0), 3), None);
+            assert_eq!(l.light_target(x, y, None, 3), Some(TabTarget::Insert(3)));
+            let pro = l.button(Cmd::OpenPro).unwrap();
+            assert_eq!(
+                l.light_target(pro.mid_x(), pro.mid_y(), Some(0), 3),
+                Some(TabTarget::OpenPro)
+            );
+
+            d.tabs.resize(20, TabFace::default());
+            d.tab_start = Some(7);
+            let l = Layout::build(scale.px(560), scale.px(440), scale, &d);
+            let (start, tab) = l.visible_tabs().next().unwrap();
+            assert_eq!(start, 7);
+            assert_eq!(
+                l.light_target(tab.x, tab.mid_y(), None, 19),
+                Some(TabTarget::Insert(7))
+            );
+        }
+    }
+
     #[test]
     fn document_first_caption_and_settings_fit_across_dpis() {
         for dpi in [96, 120, 144, 168, 192, 240, 288] {

@@ -1,12 +1,13 @@
 //! Win32 frame and chrome. Drawing and synchronous hit testing only use a
 //! presentation snapshot. Commands that touch documents are dispatched later.
 mod sidebar;
+mod tabs;
 use crate::{
     command::{Cmd, Menu, Mode, View},
     document::wide,
     edit::{self, Edit},
     event::{invoke, queue, Event},
-    layout::{Display, Layout, Rect, Scale},
+    layout::{Display, Layout, Rect, Scale, TabTarget},
     paint::{self, Fonts, PaintState, Palette},
     settings::Settings,
     shell,
@@ -41,6 +42,7 @@ const PREVIEW_TIMER: usize = 1;
 const NOTICE_TIMER: usize = 2;
 const RESIZE_TIMER: usize = 3;
 const NOTE_TIMER: usize = 4;
+const TAB_SCROLL_TIMER: usize = 5;
 thread_local! {
     static FRAMES:RefCell<HashMap<HWND,Rc<Frame>>>=RefCell::new(HashMap::new());
 }
@@ -68,7 +70,13 @@ pub fn register() -> io::Result<()> {
             hIconSm: shell::app_icon(16),
             ..Default::default()
         };
-        if RegisterClassExW(&class) == 0 {
+        let tab = WNDCLASSW {
+            hInstance: class.hInstance,
+            lpfnWndProc: Some(tabs::host_proc),
+            lpszClassName: tabs::HOST_CLASS,
+            ..Default::default()
+        };
+        if RegisterClassExW(&class) == 0 || RegisterClassW(&tab) == 0 {
             return Err(io::Error::last_os_error());
         }
     }
@@ -82,6 +90,7 @@ pub struct Frame {
     pub scale: Cell<Scale>,
     fonts: RefCell<Fonts>,
     editor: Cell<HWND>,
+    editor_host: Cell<HWND>,
     pub composing: Cell<HWND>,
     pub preview: Cell<HWND>,
     pub wheel: Cell<i32>,
@@ -93,6 +102,8 @@ pub struct Frame {
     tools: RefCell<Vec<(Vec<u16>, TTTOOLINFOW)>>,
     hover: Cell<Option<Cmd>>,
     pressed: Cell<Option<Cmd>>,
+    tab_drag: Cell<Option<tabs::TabDrag>>,
+    tab_target: Cell<Option<TabTarget>>,
     pub focus: Cell<Option<Cmd>>,
 }
 
@@ -228,6 +239,7 @@ impl Frame {
                 layout: RefCell::default(),
                 fonts: RefCell::new(fonts),
                 editor: Cell::new(null_mut()),
+                editor_host: Cell::new(null_mut()),
                 composing: Cell::new(null_mut()),
                 preview: Cell::new(null_mut()),
                 wheel: Cell::new(0),
@@ -239,6 +251,8 @@ impl Frame {
                 tools: RefCell::default(),
                 hover: Cell::new(None),
                 pressed: Cell::new(None),
+                tab_drag: Cell::new(None),
+                tab_target: Cell::new(None),
                 focus: Cell::new(None),
             });
             FRAMES.with(|map| map.borrow_mut().insert(hwnd, frame.clone()));
@@ -384,16 +398,17 @@ impl Frame {
             SetWindowSubclass(ed.0, Some(editor_proc), 2, self.hwnd as usize);
         }
     }
-    pub fn set_editor(&self, editor: Edit) {
+    pub fn set_editor(&self, editor: Edit, host: HWND) {
         let previous = self.editor.replace(editor.0);
+        let old_host = self.editor_host.replace(host);
         if previous != editor.0 {
             unsafe {
                 SetWindowSubclass(editor.0, Some(editor_proc), 1, self.hwnd as usize);
             }
         }
-        if previous != editor.0 && !previous.is_null() {
+        if old_host != host && !old_host.is_null() {
             unsafe {
-                ShowWindow(previous, SW_HIDE);
+                ShowWindow(old_host, SW_HIDE);
             }
         }
     }
@@ -420,8 +435,13 @@ impl Frame {
                 if h.is_null() {
                     return;
                 }
+                let host = if h == self.editor.get() {
+                    self.editor_host.get()
+                } else {
+                    h
+                };
                 if r.w <= 0 || r.h <= 0 {
-                    ShowWindow(h, SW_HIDE);
+                    ShowWindow(host, SW_HIDE);
                     return;
                 }
                 // Rich Edit scales the formatting rectangle with EM_SETZOOM.
@@ -443,8 +463,19 @@ impl Frame {
                 } else {
                     r
                 };
+                if h != host {
+                    SetWindowPos(
+                        h,
+                        null_mut(),
+                        0,
+                        0,
+                        r.w,
+                        r.h,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
                 SetWindowPos(
-                    h,
+                    host,
                     null_mut(),
                     r.x,
                     r.y,
@@ -694,6 +725,8 @@ impl Frame {
             fonts: &fonts,
             hover: self.hover.get(),
             pressed: self.pressed.get(),
+            dragging: self.dragging_tab(),
+            tab_target: self.tab_target.get(),
             focus: self.focus.get(),
             snapped: unsafe { IsZoomed(self.hwnd) == 0 && IsWindowArranged(self.hwnd) != 0 },
             maximized: unsafe { IsZoomed(self.hwnd) != 0 },
@@ -1121,6 +1154,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             return GetStockObject(DC_BRUSH) as isize;
         }
         WM_TIMER => match wp {
+            TAB_SCROLL_TIMER => frame.scroll_tab_drag(),
             904 => {
                 KillTimer(hwnd, 904);
                 queue(hwnd, Event::SaveZoom);
@@ -1149,6 +1183,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             let mut pt = coords(lp);
             if nonclient {
                 ScreenToClient(hwnd, &mut pt);
+            }
+            if frame.track_tab_drag(pt, false) {
+                return 0;
             }
             let mut track = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1227,6 +1264,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             if hit.is_some() {
                 SetCapture(hwnd);
             }
+            if let Some(Cmd::Tab(index)) = hit {
+                frame.start_tab_drag(index, pt);
+            }
             frame.invalidate_rect(
                 frame
                     .layout
@@ -1240,27 +1280,27 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             if msg == WM_NCLBUTTONUP {
                 ScreenToClient(hwnd, &mut pt);
             }
+            let dragged = frame.track_tab_drag(pt, false);
+            frame.end_tab_drag(dragged);
             let hit = frame.layout.borrow().hit(pt.x, pt.y);
             let old = frame.pressed.take();
             if GetCapture() == hwnd {
                 ReleaseCapture();
             }
-            if let (Some(from), Some(to)) = (old, hit) {
-                match (from, to) {
-                    (Cmd::Tab(a), Cmd::Tab(b)) if a != b => invoke(hwnd, Cmd::MoveTab(a, b)),
-                    (a, b) if a == b && !a.divider() => invoke(hwnd, a),
-                    _ => (),
-                }
+            if let Some(cmd) = old.filter(|c| !dragged && Some(*c) == hit && !c.divider()) {
+                invoke(hwnd, cmd);
             }
             if let Some(r) = old.and_then(|cmd| frame.layout.borrow().button(cmd)) {
                 frame.invalidate_rect(r);
             }
         }
         WM_CAPTURECHANGED => {
+            frame.end_tab_drag(false);
             if frame.pressed.take().is_some() {
                 frame.invalidate();
             }
         }
+        WM_CANCELMODE | WM_RBUTTONDOWN if frame.cancel_tab_drag() => return 0,
         WM_MBUTTONUP => {
             let pt = coords(lp);
             if let Some(Cmd::Tab(i) | Cmd::CloseTab(i)) = frame.layout.borrow().hit(pt.x, pt.y) {

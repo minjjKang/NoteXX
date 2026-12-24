@@ -99,18 +99,38 @@ impl Sidebar {
         }
     }
     pub fn redraw_note(&self, index: usize) {
+        Self::redraw(self.notes, index);
+    }
+    pub(super) fn redraw(list: HWND, index: usize) {
         let mut rect = RECT::default();
         unsafe {
             if SendMessageW(
-                self.notes,
+                list,
                 LB_GETITEMRECT,
                 index,
                 (&mut rect as *mut RECT) as isize,
             ) >= 0
             {
-                InvalidateRect(self.notes, &rect, 0);
+                InvalidateRect(list, &rect, 0);
             }
         }
+    }
+    // LB_ITEMFROMPOINT returns the nearest item even in the empty space
+    // below the last row. Check the real (possibly scrolled) item rectangle.
+    pub(super) unsafe fn row_at(list: HWND, mut pt: POINT) -> Option<usize> {
+        ScreenToClient(list, &mut pt);
+        let xy = (pt.x as u16 as isize) | ((pt.y as u16 as isize) << 16);
+        let idx = SendMessageW(list, LB_ITEMFROMPOINT, 0, xy);
+        let mut r = RECT::default();
+        (idx >> 16 == 0
+            && SendMessageW(
+                list,
+                LB_GETITEMRECT,
+                idx as usize,
+                (&mut r as *mut RECT) as isize,
+            ) >= 0
+            && PtInRect(&r, pt) != 0)
+            .then_some(idx as usize)
     }
     pub(super) unsafe fn context(&self, owner: HWND, list: HWND, lp: isize) {
         let mut pt = coords(lp);
@@ -130,24 +150,10 @@ impl Sidebar {
             ClientToScreen(list, &mut pt);
             idx
         } else {
-            let mut local = pt;
-            ScreenToClient(list, &mut local);
-            let xy = (local.x as u16 as isize) | ((local.y as u16 as isize) << 16);
-            let idx = SendMessageW(list, LB_ITEMFROMPOINT, 0, xy);
-            let mut r = RECT::default();
-            if idx >> 16 != 0
-                || SendMessageW(
-                    list,
-                    LB_GETITEMRECT,
-                    idx as usize,
-                    (&mut r as *mut RECT) as isize,
-                ) < 0
-                || local.y < r.top
-                || local.y >= r.bottom
-            {
+            let Some(idx) = Self::row_at(list, pt) else {
                 return;
-            }
-            idx
+            };
+            idx as isize
         };
         if index >= 0 {
             queue(

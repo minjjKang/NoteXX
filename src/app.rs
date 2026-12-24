@@ -5,6 +5,7 @@ use crate::{
     event::{self, Event},
     font::{Font, MAX_SIZE, MIN_SIZE},
     frame,
+    layout::TabTarget,
     markdown::Mark,
     settings::{Settings, Theme},
     shell::{self, Launch, Resident, UNSAVED},
@@ -481,6 +482,13 @@ impl App {
                     self.update_dirty(mode);
                 }
             }
+            Event::DropTab {
+                editor,
+                window,
+                target,
+            } if mode == Mode::Light => {
+                self.drop_tab(i, editor, window, target)?;
+            }
             Event::TabMenu(tab, _) if window.mode() == Mode::Pro || tab >= window.count() => (),
             Event::TabMenu(tab, pt) => {
                 self.windows[i].select(tab)?;
@@ -508,6 +516,55 @@ impl App {
             _ => (),
         }
         Ok(())
+    }
+
+    fn drop_tab(
+        &mut self,
+        i: usize,
+        editor: HWND,
+        window: HWND,
+        target: TabTarget,
+    ) -> io::Result<()> {
+        // The message loop may have processed other requests since mouse-down.
+        let Some(from) = self.windows[i].editor_index(editor) else {
+            return Ok(());
+        };
+        let Some(mut j) = self.index(window) else {
+            return Ok(());
+        };
+        if target == TabTarget::OpenPro {
+            j = self.pro_window()?;
+        }
+        if i == j {
+            if let TabTarget::Insert(slot) = target {
+                let to = slot - usize::from(slot > from);
+                self.command(i, Cmd::MoveTab(from, to))?;
+                self.update_dirty(Mode::Light);
+            }
+            return Ok(());
+        }
+        let pro = self.windows[j].mode() == Mode::Pro;
+        if pro {
+            // Any save conflict belongs to Pro, including a previously hidden window.
+            self.show(j);
+        }
+        let (left, right) = self.windows.split_at_mut(i.max(j));
+        let (source, destination) = if i < j {
+            (&mut left[i], &mut right[0])
+        } else {
+            (&mut right[0], &mut left[j])
+        };
+        let result = source.transfer_tab(from, destination, target);
+        if matches!(result, Ok(true)) {
+            if !pro {
+                self.show(j);
+            }
+            self.update_dirty(Mode::Light);
+        } else if pro {
+            // Pro may have saved its previous note before the drop failed.
+            self.update_dirty(Mode::Pro);
+        }
+        result.map(|_| ())
     }
 
     fn command(&mut self, i: usize, cmd: Cmd) -> io::Result<()> {
@@ -834,6 +891,9 @@ impl App {
             return false;
         }
         let key = msg.wParam as u16;
+        if key == VK_ESCAPE && f.cancel_tab_drag() {
+            return true;
+        }
         let field = f.is_field(msg.hwnd);
         let panel = w.panel();
         if key == VK_F6 {
@@ -1010,6 +1070,213 @@ impl App {
 mod tests {
     use super::*;
     use crate::{notebook::tests::Scratch, window::tests::init_ui};
+
+    #[test]
+    fn reordered_drafts_restore_in_drop_order_and_stale_drags_are_ignored() {
+        let _guard = edit::test_ui();
+        init_ui();
+        let data = Scratch::new();
+        let path = data.0.join("session.dat");
+        let resident = Resident::acquire(&Launch::default()).unwrap().unwrap();
+        let mut app = App::new(resident, Settings::default(), path.clone());
+        let i = app.new_window().unwrap();
+        let w = &mut app.windows[i];
+        let owner = w.hwnd();
+        let first = w.source();
+        first.replace("첫 번째");
+        first.select(2, 4);
+        w.blank().unwrap();
+        w.source().replace("둘째");
+        w.blank().unwrap();
+        let stale = w.source().0;
+        w.close_tab(2).unwrap();
+        app.checkpoint(i).unwrap();
+        let drop = |editor| Event::DropTab {
+            editor,
+            window: owner,
+            target: TabTarget::Insert(2),
+        };
+        app.process(owner, drop(stale)).unwrap();
+        assert!(app.light_checkpointed);
+        app.process(owner, drop(first.0)).unwrap();
+        assert!(!app.light_checkpointed);
+        assert!(UNSAVED.get());
+        app.checkpoint(i).unwrap();
+        let mut restored = session::load(&path, Settings::default())
+            .unwrap()
+            .0
+            .unwrap();
+        assert_eq!(restored.current(), 1);
+        assert_eq!(restored.source().selected().unwrap(), "번째");
+        restored.select(0).unwrap();
+        assert_eq!(restored.source().text().unwrap(), "둘째");
+    }
+
+    #[test]
+    #[ignore = "Uses three visible test windows on an interactive Windows desktop"]
+    fn captured_tab_drops_reach_other_frames_and_native_sidebar_lists() {
+        use windows_sys::Win32::{
+            Foundation::POINT, Graphics::Gdi::MapWindowPoints, System::SystemServices::MK_LBUTTON,
+        };
+        let _guard = edit::test_ui();
+        init_ui();
+        let data = Scratch::new();
+        let child = data.0.join(r"Notebooks\업무\세부");
+        std::fs::create_dir_all(&child).unwrap();
+        let resident = Resident::acquire(&Launch::default()).unwrap().unwrap();
+        let mut app = App::new(resident, Settings::default(), data.0.join("session.dat"));
+        let other = app.new_window().unwrap();
+        let light = app.new_window().unwrap();
+        let pro = app.pro_window().unwrap();
+        for (i, x) in [(light, 445), (other, 0), (pro, 0)] {
+            let frame = &app.windows[i].frame;
+            let scale = frame.scale.get();
+            unsafe {
+                SetWindowPos(
+                    frame.hwnd,
+                    null_mut(),
+                    scale.px(x + 32),
+                    scale.px(48),
+                    scale.px(940),
+                    scale.px(500),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+        let moving = app.windows[light].source();
+        moving.replace("첫 초안");
+        app.windows[light].blank().unwrap();
+        app.windows[light].source().replace("두 번째");
+        app.windows[other].source().replace("다른 창");
+
+        // Deliver client-coordinate mouse messages only to our source HWND.
+        // The normal window procedure must resolve the window at the screen
+        // point, including the child list box, and defer the move to App.
+        let gesture = |app: &mut App, dest: usize, x: i32, y: i32, cancel: bool| {
+            // Only two frames participate in a gesture. Keep their target
+            // areas separate even if the OS declines to raise either one.
+            unsafe {
+                ShowWindow(
+                    app.windows[if dest == pro { other } else { pro }].hwnd(),
+                    SW_HIDE,
+                );
+            }
+            app.show(dest);
+            app.show(light);
+            let source = app.windows[light].hwnd();
+            let tab = app.windows[light]
+                .frame
+                .layout
+                .borrow()
+                .button(Cmd::Tab(0))
+                .unwrap();
+            let mut pt = POINT { x, y };
+            let xy = |x: i32, y: i32| x as u16 as isize | ((y as u16 as isize) << 16);
+            unsafe {
+                MapWindowPoints(app.windows[dest].hwnd(), null_mut(), &mut pt, 1);
+                let covered = app
+                    .index(GetAncestor(WindowFromPoint(pt), GA_ROOT))
+                    .is_none();
+                MapWindowPoints(null_mut(), source, &mut pt, 1);
+                SendMessageW(
+                    source,
+                    WM_LBUTTONDOWN,
+                    MK_LBUTTON as usize,
+                    xy(tab.mid_x(), tab.mid_y()),
+                );
+                assert_eq!(GetCapture(), source);
+                SendMessageW(source, WM_MOUSEMOVE, MK_LBUTTON as usize, xy(pt.x, pt.y));
+                if covered {
+                    app.windows[light].frame.drag_over_covered_window(
+                        pt,
+                        app.windows[dest].hwnd(),
+                        !cancel,
+                    );
+                }
+                if cancel {
+                    assert!(app.accelerator(&MSG {
+                        hwnd: app.windows[light].source().0,
+                        message: WM_KEYDOWN,
+                        wParam: VK_ESCAPE as usize,
+                        ..Default::default()
+                    }));
+                }
+                SendMessageW(source, WM_LBUTTONUP, 0, xy(pt.x, pt.y));
+                assert!(GetCapture().is_null());
+            }
+            while let Some((hwnd, event)) = event::pop() {
+                app.process(hwnd, event).unwrap();
+            }
+        };
+        let tab = app.windows[other]
+            .frame
+            .layout
+            .borrow()
+            .button(Cmd::Tab(0))
+            .unwrap();
+        gesture(&mut app, other, tab.x + 4, tab.mid_y(), true);
+        assert_eq!(app.windows[light].count(), 2);
+        gesture(&mut app, other, tab.x + 4, tab.mid_y(), false);
+        assert_eq!(app.windows[light].count(), 1);
+        assert_eq!(app.windows[other].source().0, moving.0);
+        assert_eq!(app.windows[other].current(), 0);
+        assert_eq!(app.windows[other].count(), 2);
+        assert_eq!(app.recent_light(), Some(other));
+        let frame = &app.windows[pro].frame;
+        let books = frame.layout.borrow().panes.book_list;
+        let notes = frame.layout.borrow().panes.note_list;
+        let row = frame.scale.get().px(38);
+        gesture(&mut app, pro, books.mid_x(), books.y + 3 * row, false);
+        assert!(!app.windows[pro].has_document());
+        assert!(app.windows[light].dirty());
+        gesture(&mut app, pro, books.mid_x(), books.y + row + row / 2, false);
+        assert!(app.windows[light].empty_session());
+        assert_eq!(
+            std::fs::read_to_string(child.join("두 번째.md")).unwrap(),
+            "두 번째"
+        );
+        app.windows[light].source().replace("목록에 추가");
+        gesture(&mut app, pro, notes.mid_x(), notes.y + row, false);
+        assert!(app.windows[light].empty_session());
+        assert_eq!(app.windows[pro].source().text().unwrap(), "목록에 추가");
+        assert!(child.join("목록에 추가.md").exists());
+        assert_eq!(
+            app.windows[pro]
+                .frame
+                .screen
+                .borrow()
+                .pro
+                .as_ref()
+                .unwrap()
+                .notes
+                .len(),
+            2
+        );
+
+        // The editor is a child HWND. Dropping there appends the active,
+        // last tab, and later edits must be routed to its new owner.
+        let last = app.windows[light].source();
+        last.replace("마지막 초안");
+        last.select(4, 6);
+        let area = app.windows[other].frame.layout.borrow().editor;
+        gesture(&mut app, other, area.x + 30, area.mid_y(), false);
+        assert!(app.windows[light].empty_session());
+        assert_eq!(app.windows[other].current(), 2);
+        assert_eq!(app.windows[other].source().0, last.0);
+        assert_eq!(last.selected().unwrap(), "초안");
+        last.replace("수정");
+        assert_eq!(last.text().unwrap(), "마지막 수정");
+        while let Some((hwnd, event)) = event::pop() {
+            if let Event::Content(child) = event {
+                assert_eq!(child, last.0);
+                assert_eq!(hwnd, app.windows[other].hwnd(), "change notification owner");
+            }
+            app.process(hwnd, event).unwrap();
+        }
+        let display = app.windows[other].frame.screen.borrow();
+        assert_eq!(display.tabs[2].name, "마지막 수정");
+        assert!(display.tabs[2].dirty);
+    }
 
     #[test]
     fn pro_is_unique_and_does_not_steal_the_most_recent_light_target_or_snapshot() {

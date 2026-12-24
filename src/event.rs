@@ -3,6 +3,7 @@
 //! a time, with no borrowed application state inside a callback.
 use crate::{
     command::{Cmd, LibraryCmd},
+    layout::TabTarget,
     shell::Launch,
 };
 use std::{cell::RefCell, collections::VecDeque, path::PathBuf};
@@ -34,6 +35,11 @@ pub enum Event {
     TrayMenu,
     SessionBlocked,
     PreviewClick(POINT),
+    DropTab {
+        editor: HWND,
+        window: HWND,
+        target: TabTarget,
+    },
     TabMenu(usize, POINT),
     Context(POINT),
     FieldMenu(HWND, POINT),
