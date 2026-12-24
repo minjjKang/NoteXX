@@ -115,10 +115,14 @@ impl Popup {
         self.tiles = self.rows.len();
     }
 
-    // Match the displayed accelerator before trying an unmodified mnemonic.
-    // For example Ctrl+X should never fire the File menu's X (exit).
     fn shortcut(&self, key: u16, ctrl: bool, shift: bool, alt: bool) -> Option<Cmd> {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+        if self.bar.is_some()
+            && !shift
+            && ((ctrl && !alt && key == VK_Q) || (alt && !ctrl && key == VK_F4))
+        {
+            return Some(Cmd::CloseWindow);
+        }
         let mut label = String::new();
         if ctrl {
             label.push_str("Ctrl+");
@@ -211,14 +215,33 @@ mod tests {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
     #[test]
+    fn close_shortcuts_target_the_window_only_in_menu_bar_popups() {
+        let mut menu = Popup::new();
+        menu.item("완전히 종료", Cmd::Quit);
+        assert_eq!(menu.shortcut(VK_Q, true, false, false), None);
+        menu.bar = Some(Menu::Edit);
+        assert_eq!(
+            menu.shortcut(VK_Q, true, false, false),
+            Some(Cmd::CloseWindow)
+        );
+        assert_eq!(
+            menu.shortcut(VK_F4, false, false, true),
+            Some(Cmd::CloseWindow)
+        );
+    }
+
+    #[test]
     fn shortcuts_never_trigger_a_different_mnemonic_or_disabled_action() {
         let mut menu = Popup::new();
-        menu.item("완전히 종료(&X)\tCtrl+Q", Cmd::Quit);
+        menu.item("창 닫기(&C)\tCtrl+Q", Cmd::CloseWindow);
         menu.item("저장(&S)\tCtrl+S", Cmd::Save);
         menu.item("다른 이름으로 저장(&A)...\tCtrl+Shift+S", Cmd::SaveAs);
         menu.option("잘라내기(&T)\tCtrl+X", Cmd::Cut, false, false);
         assert_eq!(menu.shortcut(VK_X, true, false, false), None);
-        assert_eq!(menu.shortcut(VK_Q, true, false, false), Some(Cmd::Quit));
+        assert_eq!(
+            menu.shortcut(VK_Q, true, false, false),
+            Some(Cmd::CloseWindow)
+        );
         assert_eq!(menu.shortcut(VK_S, true, false, false), Some(Cmd::Save));
         assert_eq!(menu.shortcut(VK_S, true, true, false), Some(Cmd::SaveAs));
         menu.rows[3].enabled = true;

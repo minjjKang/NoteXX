@@ -9,5 +9,17 @@ try {
     if ($LASTEXITCODE) { throw 'WiX compilation failed.' }
     & "$Wix\light.exe" -nologo -spdb -sval -out "dist\NoteXX-$version-x64.msi" target\NoteXX.wixobj
     if ($LASTEXITCODE) { throw 'MSI packaging failed.' }
-    Get-FileHash -LiteralPath "dist\NoteXX-$version-x64.msi"
+    $msi = Get-Item -LiteralPath "dist\NoteXX-$version-x64.msi"
+    $hash = Get-FileHash -LiteralPath $msi.FullName -Algorithm SHA256
+    if ($version -cnotmatch '^\d+\.\d+\.\d+$' -or $msi.Length -lt 1 -or $msi.Length -gt 50MB) {
+        throw 'Invalid stable update package.'
+    }
+    $manifest = [ordered]@{
+        version = $version
+        url = "https://github.com/minjjKang/NoteXX/releases/download/v$version/$($msi.Name)"
+        sha256 = $hash.Hash.ToLowerInvariant()
+        size = $msi.Length
+    } | ConvertTo-Json
+    [IO.File]::WriteAllText((Join-Path $msi.DirectoryName 'latest.json'), $manifest, [Text.UTF8Encoding]::new($false))
+    $hash
 } finally { Pop-Location }

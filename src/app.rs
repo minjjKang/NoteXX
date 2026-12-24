@@ -528,29 +528,19 @@ impl App {
         if !manual && !self.prefs.automatic {
             return Ok(());
         }
-        let result = check.result();
         let owner = self.windows[self.recent()].hwnd();
-        let Some((tag, hash)) = result.split_once(' ') else {
-            if manual {
-                dialog::message(
-                    owner,
-                    if result == "current" {
-                        "최신 버전입니다."
-                    } else {
-                        "업데이트를 확인하지 못했습니다. 네트워크 또는 GitHub 릴리스를 확인하세요."
-                    },
-                    MB_OK,
-                );
+        let release = match check.result() {
+            Ok(Some(release)) => release,
+            result => {
+                if manual {
+                    let message = result.err().unwrap_or_else(|| "최신 버전입니다.".into());
+                    dialog::message(owner, &message, MB_OK);
+                }
+                return Ok(());
             }
-            return Ok(());
         };
-        let version = tag.trim_start_matches('v');
-        if !version.chars().all(|c| c.is_ascii_digit() || c == '.')
-            || hash.len() != 64
-            || !hash.bytes().all(|c| c.is_ascii_hexdigit())
-        {
-            return Ok(());
-        }
+        let version = &release.version;
+        let hash = &release.sha256;
         let installed = std::env::var_os("LOCALAPPDATA")
             .map(|d| PathBuf::from(d).join(r"Programs\NoteXX\NoteXX.exe"));
         let silent = !manual
@@ -717,7 +707,7 @@ impl App {
                 VK_NUMPAD1..=VK_NUMPAD9 if !shift => {
                     return send(Cmd::Tab((key - VK_NUMPAD1) as usize))
                 }
-                VK_Q => return send(Cmd::Quit),
+                VK_Q if !shift => return send(Cmd::CloseWindow),
                 VK_T => return send(Cmd::New),
                 VK_N => return send(Cmd::NewWindow),
                 VK_M if shift && !panel && w.count() > 1 => return send(Cmd::Detach),

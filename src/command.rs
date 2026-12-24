@@ -140,7 +140,7 @@ impl Cmd {
             Find(true) => "이전 찾기 (Shift+Enter)",
             MatchCase => "대소문자 구분",
             Minimize => "최소화",
-            CloseWindow => "창 닫기 (Alt+F4)",
+            CloseWindow => "창 닫기 (Ctrl+Q, Alt+F4)",
             Maximize => "최대화 / 복원",
             _ => "",
         }

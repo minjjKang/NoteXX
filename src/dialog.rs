@@ -329,8 +329,7 @@ pub fn menu(
             m.item("다른 이름으로 저장(&A)...\tCtrl+Shift+S", Cmd::SaveAs);
             m.sep();
             m.item("탭 닫기(&W)\tCtrl+W", Cmd::Close);
-            m.item("창 닫기(&C)\tAlt+F4", Cmd::CloseWindow);
-            m.item("완전히 종료(&X)\tCtrl+Q", Cmd::Quit);
+            m.item("창 닫기(&C)\tCtrl+Q", Cmd::CloseWindow);
         }
         Menu::Edit => {
             m.edit_actions(ed, readonly);
