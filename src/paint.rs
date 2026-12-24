@@ -1,0 +1,885 @@
+use crate::{
+    command::{Cmd, Menu, Search, View},
+    document::wide,
+    layout::{Display, Layout, Rect, Scale},
+    markdown::Mark,
+    settings::Theme,
+};
+use std::ptr::null_mut;
+use windows_sys::Win32::{
+    Foundation::HWND, Graphics::Gdi::*, UI::Input::KeyboardAndMouse::GetFocus,
+};
+
+const fn rgb(value: u32) -> u32 {
+    value.swap_bytes() >> 8
+}
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub ink: u32,
+    pub paper: u32,
+    pub dim: u32,
+    pub field: u32,
+    title: u32,
+    pub base: u32,
+    pub hover: u32,
+    pub pressed: u32,
+    pub line: u32,
+    pub accent: u32,
+    pub soft: u32,
+    switch: u32,
+    selected: u32,
+    pub muted: u32,
+}
+impl Palette {
+    pub fn new(dark: bool) -> Self {
+        if dark {
+            Self {
+                ink: rgb(0xeff2f4),
+                paper: rgb(0x202124),
+                dim: rgb(0xb6bec6),
+                field: rgb(0x37393c),
+                title: rgb(0x191b1f),
+                base: rgb(0x292b2f),
+                hover: rgb(0x393d41),
+                pressed: rgb(0x43494f),
+                line: rgb(0x414449),
+                accent: rgb(0x74dce0),
+                soft: rgb(0x183f46),
+                switch: rgb(0x202225),
+                selected: rgb(0x3e474c),
+                muted: rgb(0x8d969f),
+            }
+        } else {
+            Self {
+                ink: rgb(0x202328),
+                paper: rgb(0xffffff),
+                dim: rgb(0x545c64),
+                field: rgb(0xffffff),
+                title: rgb(0xe8edf2),
+                base: rgb(0xf9fafb),
+                hover: rgb(0xeceff2),
+                pressed: rgb(0xdde4e9),
+                line: rgb(0xe0e4e7),
+                accent: rgb(0x006f7b),
+                soft: rgb(0xdaf1f3),
+                switch: rgb(0xeceff1),
+                selected: rgb(0xffffff),
+                muted: rgb(0x717980),
+            }
+        }
+    }
+}
+
+pub struct Fonts {
+    pub text: HFONT,
+    medium: HFONT,
+    pub small: HFONT,
+    title: HFONT,
+    mark: HFONT,
+    pub icon: HFONT,
+    tiny: HFONT,
+    caption: HFONT,
+    pub large: HFONT,
+    bold: HFONT,
+    italic: HFONT,
+    strike: HFONT,
+}
+impl Fonts {
+    pub fn new(s: Scale) -> Self {
+        let create = |name: &str, size: i32, weight: i32, i: bool, strike: bool| unsafe {
+            CreateFontW(
+                -s.px(size),
+                0,
+                0,
+                0,
+                weight,
+                i as u32,
+                0,
+                strike as u32,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                CLEARTYPE_QUALITY as u32,
+                0,
+                wide(name).as_ptr(),
+            )
+        };
+        let ui = |size, weight| create("Segoe UI", size, weight, false, false);
+        let icon = |size| create("Segoe Fluent Icons", size, 400, false, false);
+        Self {
+            text: ui(14, 400),
+            medium: ui(14, 600),
+            small: ui(12, 400),
+            title: ui(24, 600),
+            mark: ui(16, 600),
+            icon: icon(16),
+            tiny: icon(10),
+            caption: icon(12),
+            large: icon(20),
+            bold: ui(17, 700),
+            italic: create("Georgia", 18, 400, true, false),
+            strike: create("Segoe UI", 16, 500, false, true),
+        }
+    }
+}
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        for f in [
+            self.text,
+            self.medium,
+            self.small,
+            self.title,
+            self.mark,
+            self.icon,
+            self.tiny,
+            self.caption,
+            self.large,
+            self.bold,
+            self.italic,
+            self.strike,
+        ] {
+            unsafe {
+                DeleteObject(f);
+            }
+        }
+    }
+}
+
+pub struct PaintState<'a> {
+    pub layout: &'a Layout,
+    pub display: &'a Display,
+    pub fonts: &'a Fonts,
+    pub hover: Option<Cmd>,
+    pub pressed: Option<Cmd>,
+    pub focus: Option<Cmd>,
+    pub maximized: bool,
+    pub query: HWND,
+    pub replacement: HWND,
+}
+
+struct Canvas<'a> {
+    dc: HDC,
+    colors: Palette,
+    ui: &'a PaintState<'a>,
+}
+
+pub fn paint(hwnd: HWND, ui: &PaintState<'_>) {
+    // Only allocate a bitmap for the invalidated region. A cursor move normally
+    // touches just the status line, even on a maximized high-DPI display.
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let dest = BeginPaint(hwnd, &mut ps);
+        let r = ps.rcPaint;
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        if width > 0 && height > 0 && !dest.is_null() {
+            let mem = CreateCompatibleDC(dest);
+            let bitmap = CreateCompatibleBitmap(dest, width, height);
+            let buffered = !mem.is_null() && !bitmap.is_null();
+            let dc = if buffered { mem } else { dest };
+            let old = if buffered {
+                SelectObject(mem, bitmap)
+            } else {
+                null_mut()
+            };
+            let saved = SaveDC(dc);
+            if buffered {
+                SetViewportOrgEx(mem, -r.left, -r.top, null_mut());
+            }
+            SetBkMode(dc, TRANSPARENT as i32);
+            SelectObject(dc, GetStockObject(NULL_PEN));
+            SelectObject(dc, GetStockObject(DC_BRUSH));
+            let canvas = Canvas {
+                dc,
+                colors: Palette::new(ui.display.dark),
+                ui,
+            };
+            canvas.scene(r.top, r.bottom);
+            RestoreDC(dc, saved);
+            if buffered {
+                BitBlt(dest, r.left, r.top, width, height, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, old);
+            }
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            if !mem.is_null() {
+                DeleteDC(mem);
+            }
+        }
+        EndPaint(hwnd, &ps);
+    }
+}
+
+impl Canvas<'_> {
+    fn px(&self, n: i32) -> i32 {
+        self.ui.layout.scale.px(n)
+    }
+    fn rect(&self, r: Rect, color: u32) {
+        if r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        unsafe {
+            SetDCBrushColor(self.dc, color);
+            FillRect(self.dc, &r.raw(), GetStockObject(DC_BRUSH));
+        }
+    }
+    fn round(&self, r: Rect, radius: i32, color: u32) {
+        if r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        unsafe {
+            SetDCBrushColor(self.dc, color);
+            let diameter = self.px(radius * 2).min(r.w).min(r.h);
+            RoundRect(
+                self.dc,
+                r.x,
+                r.y,
+                r.right() + 1,
+                r.bottom() + 1,
+                diameter,
+                diameter,
+            );
+        }
+    }
+    fn text(&self, r: Rect, s: &str, font: HFONT, color: u32, align: u32) {
+        if s.is_empty() || r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        let t = wide(s);
+        unsafe {
+            SelectObject(self.dc, font);
+            SetTextColor(self.dc, color);
+            DrawTextW(
+                self.dc,
+                t.as_ptr(),
+                (t.len() - 1) as i32,
+                &mut r.raw(),
+                align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+    }
+    fn center(&self, r: Rect, s: &str, font: HFONT, color: u32) {
+        self.text(r, s, font, color, DT_CENTER);
+    }
+    fn icon(&self, r: Rect, s: &str, color: u32) {
+        self.center(r, s, self.ui.fonts.icon, color);
+    }
+    fn small_arrow(&self, r: Rect, color: u32) {
+        self.center(
+            Rect::new(r.right() - self.px(18), r.y, self.px(14), r.h),
+            "\u{e70d}",
+            self.ui.fonts.tiny,
+            color,
+        );
+    }
+    fn scene(&self, top: i32, bottom: i32) {
+        let ui = self.ui;
+        let (l, d, f, c, p) = (ui.layout, ui.display, ui.fonts, self.colors, |i| self.px(i));
+        self.rect(l.area, if d.panel { c.title } else { c.paper });
+        if top < l.title.bottom() {
+            self.rect(l.title, c.title);
+        }
+        if d.panel {
+            self.settings();
+        } else {
+            if top < l.toolbar.bottom() {
+                self.rect(l.toolbar, c.base);
+                for &r in &l.separators {
+                    self.rect(r, c.line);
+                }
+                self.round(l.modes, 7, c.switch);
+            }
+            if d.search != Search::Closed {
+                let end = if d.search == Search::Replace {
+                    l.replace_box.bottom()
+                } else {
+                    l.find_box.bottom()
+                };
+                self.rect(
+                    Rect::new(
+                        0,
+                        l.toolbar.bottom(),
+                        l.area.w,
+                        end - l.toolbar.bottom() + p(8),
+                    ),
+                    c.base,
+                );
+                let focus = unsafe { GetFocus() };
+                for (field, hwnd) in [(l.find_box, ui.query), (l.replace_box, ui.replacement)] {
+                    if field.w == 0 {
+                        continue;
+                    }
+                    self.round(field, 5, c.line);
+                    self.round(field.inset(1, 1), 5, c.field);
+                    let active = focus == hwnd;
+                    let h = if active { p(2) } else { 1 };
+                    self.rect(
+                        Rect::new(field.x + p(2), field.bottom() - h, field.w - p(4), h),
+                        if active { c.accent } else { c.muted },
+                    );
+                }
+                self.icon(
+                    Rect::new(l.find_box.x + p(5), l.find_box.y, p(26), l.find_box.h),
+                    "\u{e721}",
+                    c.dim,
+                );
+            }
+            let body_top = l.editor.y.max(l.preview.y);
+            self.rect(Rect::new(0, body_top - 1, l.area.w, 1), c.line);
+            if bottom >= l.status.y {
+                let r = l.status;
+                self.rect(r, c.base);
+                self.rect(Rect::new(0, r.y, r.w, 1), c.line);
+                let right = l
+                    .button(Cmd::Show(Menu::Type))
+                    .or_else(|| l.button(Cmd::Show(Menu::Zoom)))
+                    .map_or(r.w, |r| r.x);
+                let left = Rect::new(p(17), r.y, right - p(22), r.h);
+                if d.notice.is_empty() {
+                    let status = if r.w < p(545) {
+                        d.position.clone()
+                    } else {
+                        format!("{}     ·     {}", d.position, d.count)
+                    };
+                    self.text(left, &status, f.small, c.dim, DT_LEFT);
+                } else {
+                    self.text(left, &d.notice, f.small, c.accent, DT_LEFT);
+                }
+            }
+        }
+        for &(cmd, r) in &l.buttons {
+            if r.y < bottom && r.bottom() > top {
+                self.button(cmd, r);
+            }
+        }
+        if let Some(r) = ui.focus.and_then(|cmd| l.button(cmd)) {
+            unsafe {
+                DrawFocusRect(self.dc, &r.inset(p(2), p(2)).raw());
+            }
+        }
+    }
+
+    fn settings(&self) {
+        let ui = self.ui;
+        let (l, d, f, c, p) = (ui.layout, ui.display, ui.fonts, self.colors, |i| self.px(i));
+        let Some(back) = l.button(Cmd::Back) else {
+            return;
+        };
+        self.text(
+            Rect::new(back.right() + p(10), back.y, p(160), back.h),
+            if d.font_page { "글꼴" } else { "설정" },
+            f.title,
+            c.ink,
+            DT_LEFT,
+        );
+        if d.font_page {
+            self.font_settings();
+            return;
+        }
+        self.text(
+            Rect::new(back.x + p(190), back.y, l.cards[0].w - p(195), back.h),
+            concat!("NoteXX   ", env!("CARGO_PKG_VERSION")),
+            f.small,
+            c.dim,
+            DT_RIGHT,
+        );
+        let groups = [
+            ("\u{e790}", "앱 테마", "모든 창에 적용됩니다."),
+            ("\u{e8d2}", "글꼴", "편집기의 글꼴과 크기를 변경합니다."),
+            (
+                "\u{e8e4}",
+                "자동 줄 바꿈",
+                "긴 줄을 창 너비에 맞춰 표시합니다.",
+            ),
+            (
+                "\u{e916}",
+                "백그라운드에서 실행",
+                "마지막 창을 닫아도 탭을 메모리에 유지합니다.",
+            ),
+            (
+                "\u{e756}",
+                "Win + R에서 notepad 연결",
+                if d.legacy_alias {
+                    "기존 연결을 NoteXX로 옮기려면 이 옵션을 켜세요."
+                } else {
+                    "현재 사용자에게만 적용되며 언제든 복원할 수 있습니다."
+                },
+            ),
+            (
+                "\u{e895}",
+                "자동 업데이트",
+                "GitHub에서 새 버전을 확인합니다.",
+            ),
+        ];
+        for (i, &r) in l.cards.iter().enumerate() {
+            let (glyph, title, hint) = groups[i];
+            self.round(r, 8, c.line);
+            let hot = ui.hover
+                == Some(
+                    [
+                        Cmd::Back,
+                        Cmd::FontPage,
+                        Cmd::Wrap,
+                        Cmd::Background,
+                        Cmd::Alias,
+                        Cmd::Automatic,
+                    ][i],
+                )
+                && i != 0;
+            self.round(r.inset(1, 1), 8, if hot { c.hover } else { c.base });
+            self.center(
+                Rect::new(r.x + p(6), r.y, p(48), r.h),
+                glyph,
+                f.large,
+                c.ink,
+            );
+            let offset = match i {
+                0 => 273,
+                1 => 245,
+                5 => 200,
+                _ => 86,
+            };
+            let area = Rect::new(r.x + p(56), r.y, r.w - p(56 + offset), r.h);
+            let multi = area.w > p(200) && r.h >= p(51);
+            let field = Rect::new(
+                area.x,
+                area.y,
+                area.w,
+                if multi { area.h - p(19) } else { area.h },
+            );
+            self.text(field, title, f.medium, c.ink, DT_LEFT);
+            if multi {
+                self.text(
+                    Rect::new(area.x, area.y + p(23), area.w, area.h - p(23)),
+                    hint,
+                    f.small,
+                    c.dim,
+                    DT_LEFT,
+                );
+            }
+            if i == 0 {
+                let a = l.button(Cmd::Theme(Theme::System)).unwrap();
+                self.round(
+                    Rect::new(a.x - p(3), a.y - p(3), 3 * a.w + p(6), a.h + p(6)),
+                    7,
+                    c.switch,
+                );
+            } else if i == 1 {
+                let font = d.settings.font;
+                let label = format!("{}  ·  {} pt", font.name(), font.size);
+                self.text(
+                    Rect::new(r.right() - p(241), r.y, p(192), r.h),
+                    &label,
+                    f.text,
+                    c.dim,
+                    DT_RIGHT,
+                );
+                self.center(
+                    Rect::new(r.right() - p(40), r.y, p(26), r.h),
+                    "\u{e76c}",
+                    f.caption,
+                    c.dim,
+                );
+            } else {
+                let on = [
+                    false,
+                    false,
+                    d.settings.wrap,
+                    d.settings.background,
+                    d.alias,
+                    d.settings.automatic,
+                ][i];
+                let toggle = Rect::new(r.right() - p(60), r.mid_y() - p(10), p(40), p(20));
+                self.round(toggle, 10, if on { c.accent } else { c.muted });
+                if !on {
+                    self.round(toggle.inset(1, 1), 10, c.base);
+                }
+                let dot = Rect::new(
+                    if on {
+                        toggle.right() - p(16)
+                    } else {
+                        toggle.x + p(4)
+                    },
+                    toggle.mid_y() - p(6),
+                    p(12),
+                    p(12),
+                );
+                self.round(dot, 6, if on { c.paper } else { c.dim });
+            }
+        }
+    }
+
+    fn font_settings(&self) {
+        let ui = self.ui;
+        let (l, f, c, p) = (ui.layout, ui.fonts, self.colors, |i| self.px(i));
+        let font = ui.display.settings.font;
+        for &card in &l.cards {
+            self.round(card, 8, c.line);
+            self.round(card.inset(1, 1), 8, c.base);
+        }
+        for (cmd, label) in [
+            (Cmd::FontFamily, "글꼴"),
+            (Cmd::FontStyle, "스타일"),
+            (Cmd::FontStep(-1), "크기"),
+        ] {
+            if let Some(r) = l.button(cmd) {
+                self.text(
+                    Rect::new(r.x, r.y - p(28), r.w, p(24)),
+                    label,
+                    f.text,
+                    c.ink,
+                    DT_LEFT,
+                );
+            }
+        }
+        let r = l.cards[1];
+        let area = Rect::new(r.x + p(17), r.y + p(33), r.w - p(34), r.h - p(46));
+        let mut dpi = l.scale.0;
+        // Large type at the minimum window height can exceed the entire card.
+        // Only shrink the specimen, and show its scale if it isn't actual size.
+        for attempt in 0..2 {
+            let sample = font.sample(dpi);
+            if sample.is_null() {
+                break;
+            }
+            unsafe {
+                let saved = SaveDC(self.dc);
+                SelectObject(self.dc, sample);
+                let mut metrics = TEXTMETRICW::default();
+                GetTextMetricsW(self.dc, &mut metrics);
+                let fits = metrics.tmHeight <= area.h || attempt == 1;
+                if fits {
+                    let example = ["가나다라  AaBbCc  12345", "한글 Aa 123", "가 A 1"]
+                        .into_iter()
+                        .find(|label| {
+                            let text = wide(label);
+                            let mut size = windows_sys::Win32::Foundation::SIZE::default();
+                            GetTextExtentPoint32W(
+                                self.dc,
+                                text.as_ptr(),
+                                (text.len() - 1) as i32,
+                                &mut size,
+                            ) != 0
+                                && size.cx <= area.w
+                        })
+                        .unwrap_or("가A");
+                    self.center(area, example, sample, c.ink);
+                } else {
+                    dpi = (dpi * (area.h - 2) / metrics.tmHeight).max(1);
+                }
+                RestoreDC(self.dc, saved);
+                DeleteObject(sample);
+                if fits {
+                    break;
+                }
+            }
+        }
+        let label = if dpi == l.scale.0 {
+            "미리 보기".to_string()
+        } else {
+            format!("미리 보기  ·  {}%", dpi * 100 / l.scale.0)
+        };
+        self.text(
+            Rect::new(r.x + p(17), r.y + p(9), r.w - p(34), p(21)),
+            &label,
+            f.text,
+            c.dim,
+            DT_LEFT,
+        );
+        if l.area.h - r.bottom() >= p(38) {
+            self.text(
+                Rect::new(r.x + p(2), r.bottom() + p(9), r.w, p(22)),
+                "글꼴은 모든 편집 창에 바로 적용되며 파일 내용은 바뀌지 않습니다.",
+                f.small,
+                c.dim,
+                DT_LEFT,
+            );
+        }
+    }
+
+    fn button(&self, cmd: Cmd, r: Rect) {
+        let ui = self.ui;
+        let (l, d, f, c, p) = (ui.layout, ui.display, ui.fonts, self.colors, |i| self.px(i));
+        let pressed = ui.pressed == Some(cmd);
+        let hot = ui.hover == Some(cmd);
+        let bg = if pressed { c.pressed } else { c.hover };
+        let mut ink = c.ink;
+        if matches!(cmd, Cmd::CloseWindow | Cmd::Minimize | Cmd::Maximize) {
+            if hot {
+                let color = if cmd == Cmd::CloseWindow {
+                    ink = rgb(0xffffff);
+                    if pressed {
+                        rgb(0xc32b35)
+                    } else {
+                        rgb(0xc42b1c)
+                    }
+                } else {
+                    bg
+                };
+                self.rect(r, color);
+            }
+            let glyph = match cmd {
+                Cmd::Minimize => "\u{e921}",
+                Cmd::Maximize if ui.maximized => "\u{e923}",
+                Cmd::Maximize => "\u{e922}",
+                _ => "\u{e8bb}",
+            };
+            self.center(r, glyph, f.caption, ink);
+            return;
+        }
+        if hot
+            && !matches!(
+                cmd,
+                Cmd::Tab(_)
+                    | Cmd::Wrap
+                    | Cmd::Background
+                    | Cmd::Automatic
+                    | Cmd::Alias
+                    | Cmd::FontPage
+                    | Cmd::Divider
+            )
+        {
+            self.round(r.inset(1, 1), 5, bg);
+        }
+        match cmd {
+            Cmd::Tab(index) => {
+                let tab = &d.tabs[index];
+                let active = index == d.active && !d.panel;
+                if active {
+                    self.round(r, 9, c.base);
+                    self.rect(
+                        Rect::new(r.x, r.mid_y(), r.w, r.bottom() - r.mid_y()),
+                        c.base,
+                    );
+                } else if hot || ui.hover == Some(Cmd::CloseTab(index)) {
+                    self.round(r.inset(1, p(2)), 7, bg);
+                } else if index + 1 != d.active {
+                    self.rect(Rect::new(r.right(), r.y + p(10), 1, r.h - p(20)), c.line);
+                }
+                self.text(
+                    Rect::new(r.x + p(15), r.y, r.w - p(49), r.h),
+                    &tab.name,
+                    if active { f.medium } else { f.text },
+                    if active { c.ink } else { c.dim },
+                    DT_LEFT,
+                );
+            }
+            Cmd::CloseTab(i) => {
+                if d.tabs[i].dirty && !hot {
+                    self.round(
+                        Rect::new(r.mid_x() - p(4), r.mid_y() - p(4), p(8), p(8)),
+                        4,
+                        c.accent,
+                    );
+                } else {
+                    self.center(r, "\u{e8bb}", f.tiny, c.dim);
+                }
+            }
+            Cmd::New => self.icon(r, "\u{e710}", ink),
+            Cmd::Back => self.icon(r, "\u{e72b}", ink),
+            Cmd::Panel => self.icon(r, "\u{e713}", ink),
+            Cmd::FontReset | Cmd::CheckUpdate => {
+                self.round(r, 6, c.line);
+                self.round(r.inset(1, 1), 6, if hot { bg } else { c.field });
+                self.center(
+                    r,
+                    if cmd == Cmd::CheckUpdate {
+                        if d.checking {
+                            "확인 중…"
+                        } else {
+                            "업데이트 확인"
+                        }
+                    } else {
+                        "기본값 복원"
+                    },
+                    f.text,
+                    c.ink,
+                );
+            }
+            Cmd::FontStep(step) => {
+                self.round(r.inset(1, 1), 5, if hot { bg } else { c.switch });
+                self.center(
+                    r,
+                    if step > 0 { "\u{e710}" } else { "\u{e738}" },
+                    f.caption,
+                    c.ink,
+                );
+            }
+            Cmd::FontFamily | Cmd::FontStyle | Cmd::FontSize => {
+                let font = d.settings.font;
+                self.round(r, 5, if hot { c.accent } else { c.line });
+                self.round(r.inset(1, 1), 5, if pressed { bg } else { c.field });
+                self.rect(
+                    Rect::new(r.x + p(3), r.bottom() - 1, r.w - p(6), 1),
+                    if hot { c.accent } else { c.muted },
+                );
+                let label = match cmd {
+                    Cmd::FontFamily => font.name(),
+                    Cmd::FontStyle => font.style.name().to_string(),
+                    _ => format!("{} pt", font.size),
+                };
+                self.text(
+                    Rect::new(r.x + p(9), r.y, r.w - p(30), r.h),
+                    &label,
+                    f.text,
+                    ink,
+                    DT_LEFT,
+                );
+                self.small_arrow(r, c.dim);
+            }
+            Cmd::Show(Menu::File) => self.center(r, "파일", f.text, ink),
+            Cmd::Show(Menu::Edit) => self.center(r, "편집", f.text, ink),
+            Cmd::Show(Menu::View) => self.center(r, "보기", f.text, ink),
+            Cmd::Show(Menu::Tabs) => self.icon(r, "\u{e70d}", ink),
+            Cmd::Show(Menu::Format) => self.icon(r, "\u{e712}", ink),
+            Cmd::Show(Menu::Heading | Menu::List) => {
+                let inner = Rect::new(r.x, r.y, r.w - p(13), r.h);
+                if cmd == Cmd::Show(Menu::Heading) {
+                    self.center(inner, "H", f.mark, ink);
+                } else {
+                    self.icon(inner, "\u{e8fd}", ink);
+                }
+                self.small_arrow(r, c.dim);
+            }
+            Cmd::Mark(mark) => match mark {
+                Mark::Bold => self.center(r, "B", f.bold, ink),
+                Mark::Italic => self.center(r, "I", f.italic, ink),
+                Mark::Strike => self.center(r, "S", f.strike, ink),
+                Mark::Link => self.icon(r, "\u{e71b}", ink),
+                Mark::Quote => self.center(Rect::new(r.x, r.y + p(4), r.w, r.h), "“", f.title, ink),
+                Mark::Task => self.icon(r, "\u{e73a}", ink),
+                Mark::Code => self.icon(r, "\u{e943}", ink),
+                _ => (),
+            },
+            Cmd::View(mode) => {
+                let active = mode == d.view;
+                if active {
+                    self.round(r, 5, c.line);
+                    self.round(Rect::new(r.x, r.y, r.w, r.h - 1), 5, c.selected);
+                    ink = c.accent;
+                } else {
+                    ink = c.dim;
+                }
+                let (glyph, label) = match mode {
+                    View::Write => ("\u{e70f}", "편집"),
+                    View::Split => ("", "분할"),
+                    View::Preview => ("\u{e890}", "미리 보기"),
+                };
+                let cell = if l.labeled {
+                    Rect::new(r.x + p(7), r.y, p(21), r.h)
+                } else {
+                    r
+                };
+                if mode == View::Split {
+                    let box_ = Rect::new(cell.mid_x() - p(8), cell.mid_y() - p(6), p(16), p(13));
+                    let thick = p(1);
+                    let inner = if active {
+                        c.selected
+                    } else if hot {
+                        bg
+                    } else {
+                        c.switch
+                    };
+                    self.round(box_, 2, ink);
+                    self.round(box_.inset(thick, thick), 1, inner);
+                    self.rect(Rect::new(box_.mid_x(), box_.y, thick, box_.h), ink);
+                } else {
+                    self.icon(cell, glyph, ink);
+                }
+                if l.labeled {
+                    self.center(
+                        Rect::new(r.x + p(26), r.y, r.w - p(31), r.h),
+                        label,
+                        if active { f.medium } else { f.text },
+                        ink,
+                    );
+                }
+            }
+            Cmd::Show(menu @ (Menu::Type | Menu::Encoding | Menu::Zoom | Menu::Eol)) => {
+                let zoom;
+                let label = match menu {
+                    Menu::Type if d.tabs.get(d.active).is_some_and(|t| t.markdown) => "Markdown",
+                    Menu::Type => "일반 텍스트",
+                    Menu::Encoding => d.encoding,
+                    Menu::Eol => d.eol,
+                    _ => {
+                        zoom = format!("{}%", d.settings.zoom);
+                        &zoom
+                    }
+                };
+                let has_arrow = menu == Menu::Type;
+                if has_arrow {
+                    self.small_arrow(r, c.dim);
+                }
+                self.center(
+                    Rect::new(r.x, r.y, r.w - if has_arrow { p(10) } else { 0 }, r.h),
+                    label,
+                    f.small,
+                    c.dim,
+                );
+                if !hot {
+                    self.rect(Rect::new(r.x, r.y + p(7), 1, r.h - p(14)), c.line);
+                }
+            }
+            Cmd::Theme(theme) => {
+                if d.settings.theme == theme {
+                    self.round(r, 5, c.selected);
+                    ink = c.accent;
+                }
+                self.center(
+                    r,
+                    match theme {
+                        Theme::System => "시스템",
+                        Theme::Light => "밝게",
+                        Theme::Dark => "어둡게",
+                    },
+                    f.medium,
+                    ink,
+                );
+            }
+            Cmd::Search(Search::Find) => self.icon(r, "\u{e721}", ink),
+            Cmd::Search(Search::Closed) => self.icon(r, "\u{e8bb}", ink),
+            Cmd::Search(Search::Replace) => self.icon(
+                r,
+                if d.search == Search::Replace {
+                    "\u{e70e}"
+                } else {
+                    "\u{e70d}"
+                },
+                ink,
+            ),
+            Cmd::Find(back) => self.icon(r, if back { "\u{e74a}" } else { "\u{e74b}" }, ink),
+            Cmd::MatchCase => {
+                if d.match_case {
+                    self.round(r, 5, c.soft);
+                    ink = c.accent;
+                }
+                self.center(r, "Aa", f.medium, ink);
+            }
+            Cmd::ReplaceOne | Cmd::ReplaceAll => {
+                self.round(r, 5, c.line);
+                self.round(r.inset(1, 1), 5, if hot { bg } else { c.field });
+                self.center(
+                    r,
+                    if cmd == Cmd::ReplaceAll {
+                        "모두 바꾸기"
+                    } else {
+                        "바꾸기"
+                    },
+                    f.text,
+                    ink,
+                );
+            }
+            Cmd::Divider => {
+                let line = if hot || pressed { c.accent } else { c.line };
+                self.rect(Rect::new(r.mid_x(), r.y, 1, r.h), line);
+                self.round(
+                    Rect::new(r.mid_x() - p(1), r.mid_y() - p(15), p(3), p(30)),
+                    2,
+                    if hot || pressed { c.accent } else { c.muted },
+                );
+            }
+            _ => (),
+        }
+    }
+}

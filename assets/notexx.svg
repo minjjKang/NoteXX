@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="cover" x2=".85" y2="1">
+      <stop stop-color="#54e1da"/><stop offset=".53" stop-color="#0694ba"/><stop offset="1" stop-color="#1058af"/>
+    </linearGradient>
+    <linearGradient id="paper" x1=".3" x2=".6" y2="1">
+      <stop stop-color="#ffffff"/><stop offset=".72" stop-color="#f1faff"/><stop offset="1" stop-color="#bfe4f9"/>
+    </linearGradient>
+    <linearGradient id="fold" x2=".6" y2="1">
+      <stop stop-color="#78efff"/><stop offset="1" stop-color="#1489cf"/>
+    </linearGradient>
+  </defs>
+  <rect width="182" height="204" rx="30" x="33" y="31" transform="rotate(-8 124 133)" fill="#094e9a"/>
+  <rect width="182" height="204" rx="30" x="33" y="24" transform="rotate(-8 124 126)" fill="url(#cover)"/>
+  <path d="M77 37H204Q227 37 227 60V170L164 232H77Q54 232 54 209V60Q54 37 77 37Z" fill="#083c88" opacity=".28"/>
+  <path d="M79 31H204Q227 31 227 54V161Q227 170 219 178L178 219Q170 227 161 227H79Q56 227 56 204V54Q56 31 79 31Z" fill="url(#paper)"/>
+  <path d="M161 227Q170 226 176 221L221 176Q227 170 227 161Q225 170 212 170H193Q170 170 170 193V212Q170 225 161 227Z" fill="url(#fold)"/>
+  <path d="M94 81H187M94 119H187M94 157H142" fill="none" stroke="#0589ab" stroke-width="16" stroke-linecap="round"/>
+</svg>
