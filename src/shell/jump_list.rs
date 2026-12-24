@@ -1,17 +1,11 @@
-//! Use the same implicit AppUserModelID as the taskbar button and pinned EXE.
+use super::taskbar::{app_id, set_string};
+use crate::command::Mode;
 use std::path::Path;
 use windows::{
     core::{Interface, Result, HSTRING},
     Win32::{
         Storage::EnhancedStorage::PKEY_Title,
-        System::{
-            Com::{
-                CoCreateInstance,
-                StructuredStorage::{PropVariantChangeType, PROPVARIANT, PVCHF_DEFAULT},
-                CLSCTX_INPROC_SERVER,
-            },
-            Variant::VT_LPWSTR,
-        },
+        System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
         UI::Shell::{
             Common::{IObjectArray, IObjectCollection},
             DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW,
@@ -38,15 +32,7 @@ fn tasks(exe: &Path) -> Result<IObjectArray> {
             link.SetArguments(&HSTRING::from(args))?;
             link.SetIconLocation(&path, icon_index)?;
             let store: IPropertyStore = link.cast()?;
-            // Shell titles use VT_LPWSTR, whereas From<&str> creates VT_BSTR.
-            let mut value = PROPVARIANT::default();
-            PropVariantChangeType(
-                &mut value,
-                &PROPVARIANT::from(title),
-                PVCHF_DEFAULT,
-                VT_LPWSTR,
-            )?;
-            store.SetValue(&PKEY_Title, &value)?;
+            set_string(&store, &PKEY_Title, title)?;
             store.Commit()?;
             items.AddObject(&link)?;
         }
@@ -54,10 +40,11 @@ fn tasks(exe: &Path) -> Result<IObjectArray> {
     }
 }
 
-pub fn register(exe: &Path) -> Result<()> {
+pub fn register(exe: &Path, mode: Mode) -> Result<()> {
     unsafe {
         let list: ICustomDestinationList =
             CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
+        list.SetAppID(&HSTRING::from(app_id(mode)))?;
         publish(&list, exe)
     }
 }
@@ -80,7 +67,7 @@ fn publish(list: &ICustomDestinationList, exe: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{command::Mode, shell::Launch};
+    use crate::shell::Launch;
     use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 
     #[test]

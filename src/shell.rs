@@ -1,4 +1,5 @@
 pub mod jump_list;
+pub mod taskbar;
 
 use crate::{
     command::{Cmd, Mode},
@@ -141,12 +142,11 @@ impl Launch {
     }
 }
 
-pub fn app_icon(size: i32) -> HICON {
-    // MAKEINTRESOURCEW(1) encodes the resource id in the pointer value.
+pub fn app_icon(mode: Mode, size: i32) -> HICON {
     unsafe {
         LoadImageW(
             GetModuleHandleW(null()),
-            std::ptr::without_provenance(1),
+            std::ptr::without_provenance(taskbar::icon_resource(mode)),
             IMAGE_ICON,
             size,
             size,
@@ -259,7 +259,7 @@ impl Resident {
             uID: 1,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             uCallbackMessage: TRAY,
-            hIcon: app_icon(32),
+            hIcon: app_icon(Mode::Light, 32),
             ..Default::default()
         };
         for (unit, c) in data.szTip.iter_mut().zip(wide("NoteXX · 클릭하여 열기")) {

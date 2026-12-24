@@ -96,7 +96,9 @@ impl App {
         // unavailable Explorer must not prevent opening documents.
         if ole_ready {
             if let Ok(exe) = std::env::current_exe() {
-                let _ = shell::jump_list::register(&exe);
+                for mode in [Mode::Light, Mode::Pro] {
+                    let _ = shell::jump_list::register(&exe, mode);
+                }
             }
         }
         unsafe {

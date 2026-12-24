@@ -93,8 +93,8 @@ pub fn register() -> io::Result<()> {
             lpfnWndProc: Some(procedure),
             lpszClassName: CLASS,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            hIcon: shell::app_icon(48),
-            hIconSm: shell::app_icon(16),
+            hIcon: shell::app_icon(Mode::Light, 48),
+            hIconSm: shell::app_icon(Mode::Light, 16),
             ..Default::default()
         };
         let tab = WNDCLASSW {
@@ -180,6 +180,7 @@ impl Frame {
             if hwnd.is_null() {
                 return Err(io::Error::last_os_error());
             }
+            shell::taskbar::configure(hwnd, mode);
             let scale = Scale(GetDpiForWindow(hwnd) as i32);
             let fonts = Fonts::new(scale);
             let field = |cue: &str| {
@@ -1253,6 +1254,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         }
         WM_NCACTIVATE => return DefWindowProcW(hwnd, msg, wp, -1),
         WM_ERASEBKGND => return 1,
+        WM_DESTROY => shell::taskbar::clear(hwnd),
         WM_NCDESTROY => {
             FRAMES.with(|frames| frames.borrow_mut().remove(&hwnd));
             return DefWindowProcW(hwnd, msg, wp, lp);
