@@ -152,6 +152,7 @@ pub struct Window {
     active: usize,
     index: std::cell::RefCell<TextIndex>,
     syntax: std::cell::RefCell<Option<Syntax>>,
+    styled_caret: std::cell::Cell<Option<(i32, RECT)>>,
     scroll_map: std::cell::RefCell<markdown::ScrollMap>,
     tasks: std::cell::RefCell<Vec<(i32, i32, bool)>>,
     // Only tables and images bake the available width into the RTF.
@@ -186,6 +187,7 @@ impl Window {
             active: 0,
             index: std::cell::RefCell::default(),
             syntax: std::cell::RefCell::default(),
+            styled_caret: std::cell::Cell::default(),
             scroll_map: std::cell::RefCell::default(),
             tasks: Default::default(),
             preview_width_twips: std::cell::Cell::new(None),
@@ -472,14 +474,29 @@ impl Window {
                 } else {
                     self.frame.preview_later();
                 }
+                if self.view() == View::Styled {
+                    self.styled_caret.set(self.source().caret_bounds());
+                }
             }
         }
     }
     pub fn cursor_changed(&self) {
         self.status();
         if self.view() == View::Styled && self.frame.composing.get() != self.source().0 {
+            let ed = self.source();
+            let selection = ed.selection();
+            // Rich Edit can leave the last typing caret painted when the
+            // next run has a different font. Repaint just its old bounds.
+            if let Some((cp, rect)) = self.styled_caret.get() {
+                if selection.start != cp || selection.end != cp {
+                    self.styled_caret.set(None);
+                    unsafe {
+                        windows_sys::Win32::Graphics::Gdi::InvalidateRect(ed.0, &rect, 0);
+                    }
+                }
+            }
             if let Some(syntax) = self.syntax.borrow_mut().as_mut() {
-                syntax.reveal(self.source(), self.source().selection());
+                syntax.reveal(ed, selection);
             }
         }
     }
@@ -829,6 +846,7 @@ impl Window {
             &mut self.frame.pictures.borrow_mut(),
         )?;
         self.syntax.replace(syntax);
+        self.styled_caret.set(None);
         self.preview_width_twips
             .set(self.frame.pictures.borrow().active(ed).then_some(width));
         Ok(())
@@ -1578,6 +1596,62 @@ pub(crate) mod tests {
         w.set_view(View::Write).unwrap();
         assert!(visible("# 제목", 2));
         assert!(visible("**", 2));
+    }
+
+    #[test]
+    fn styled_caret_moves_from_edited_plain_text_to_heading() {
+        use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::*};
+        let _guard = crate::edit::test_ui();
+        for hide in [false, true] {
+            let (_data, mut w) = test_pro();
+            let ed = w.source();
+            ed.replace("일반\r# 제목");
+            ed.select(2, 2);
+            let mut cfg = w.frame.screen.borrow().settings;
+            cfg.hide_markdown = hide;
+            w.preferences(cfg, false).unwrap();
+            w.set_view(View::Styled).unwrap();
+            unsafe {
+                let h = w.hwnd();
+                SetWindowLongW(
+                    h,
+                    GWL_EXSTYLE,
+                    (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as i32,
+                );
+                SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
+                ShowWindow(h, SW_SHOWNOACTIVATE);
+                SetFocus(ed.0);
+                UpdateWindow(ed.0);
+                SendMessageW(ed.0, WM_CHAR, 'x' as usize, 1);
+                w.content_changed(ed.0);
+                w.cursor_changed();
+                UpdateWindow(ed.0);
+                let old = ed.point(3);
+                let dest = ed.point(7);
+                let lp = ((dest.y + 8) << 16 | dest.x) as isize;
+                SendMessageW(ed.0, WM_LBUTTONDOWN, 1, lp);
+                UpdateWindow(ed.0);
+                // Simulate a leftover caret pixel independently of blink timing.
+                let dc = GetDC(ed.0);
+                let paper = GetPixel(dc, old.x + 8, old.y + 5);
+                let mark = SetPixel(dc, old.x, old.y + 5, paper ^ 0xffffff);
+                ReleaseDC(ed.0, dc);
+                assert_eq!(mark, paper ^ 0xffffff);
+                w.cursor_changed();
+                SendMessageW(ed.0, WM_LBUTTONUP, 0, lp);
+                UpdateWindow(ed.0);
+                let dc = GetDC(ed.0);
+                let cleared = GetPixel(dc, old.x, old.y + 5);
+                ReleaseDC(ed.0, dc);
+                assert_eq!(cleared, paper);
+                let mut caret = POINT::default();
+                assert_ne!(GetCaretPos(&mut caret), 0);
+                assert_eq!(ed.selection().start, 7);
+                let expected = ed.point(7);
+                assert_eq!((caret.x, caret.y), (expected.x, expected.y));
+                assert_eq!(ed.text().unwrap(), "일반x\r# 제목");
+            }
+        }
     }
 
     #[test]

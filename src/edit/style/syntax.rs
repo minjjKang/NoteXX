@@ -134,6 +134,10 @@ impl Syntax {
         self.hidden(&pause.0, self.shown.clone(), true);
         self.hidden(&pause.0, next.clone(), false);
         self.shown = next;
+        // Changing hidden runs reflows text without moving the native caret.
+        if selection.start == selection.end {
+            ed.command(EM_SCROLLCARET);
+        }
         ed.set_modified(saved);
         ed.send(EM_SETEVENTMASK, 0, mask);
     }

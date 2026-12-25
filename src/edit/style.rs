@@ -24,6 +24,18 @@ impl Drop for Pause {
     }
 }
 impl Edit {
+    pub fn caret_bounds(self) -> Option<(i32, windows_sys::Win32::Foundation::RECT)> {
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            (GetGUIThreadInfo(GetCurrentThreadId(), &mut info) != 0 && info.hwndCaret == self.0)
+                .then(|| (self.selection().start, info.rcCaret))
+        }
+    }
+
     // Rich Edit expands selections inside hidden text to the entire run.
     // A search result or an image URL must refer to exactly its source range.
     pub fn select_exact(self, range: Range) -> bool {
