@@ -1,4 +1,4 @@
-NoteXX 1.6.0
+NoteXX 1.7.0
 Third-party notices
 
 This distribution includes the following Rust components or their build output.
