@@ -320,7 +320,10 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
     }
 
     override func showWindow(_ sender: Any?) {
-        if !App.testing { super.showWindow(sender) }
+        if !App.testing {
+            if let window, window.isMiniaturized { window.deminiaturize(nil) }
+            super.showWindow(sender)
+        }
         app.proMenuItems.forEach { $0.isHidden = !pro }
     }
 

@@ -25,6 +25,13 @@ extension NSMenu {
 }
 
 extension App {
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        menu.item("Light", #selector(showLight), target: self)
+        menu.item("Pro", #selector(showPro), target: self)
+        return menu
+    }
+
     func makeMenu() -> NSMenu {
         let bar = NSMenu()
         let shift: NSEvent.ModifierFlags = [.command, .shift]

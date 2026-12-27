@@ -14,6 +14,7 @@
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSDockTilePlugIn</key><string>NoteXX.docktileplugin</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>SUFeedURL</key><string>https://github.com/minjjKang/NoteXX/releases/latest/download/appcast-macos-ARCH.xml</string>
     <key>SUPublicEDKey</key><string>t/24NgX5niP1ewPHIgbXrCPB/NvMEltAgCeNi73NrSc=</string>

@@ -173,12 +173,23 @@ final class App: NSObject, NSApplicationDelegate {
 
     @objc func newTab(_ sender: Any?) { light(tabIn: active) }
 
-    @objc func switchMode(_ sender: Any?) {
-        if active?.pro == true {
-            if let editor = editors.last(where: { !$0.pro }) { editor.showWindow(nil) } else { light() }
+    @objc func showLight(_ sender: Any?) {
+        if !App.testing { NSApp.activate(ignoringOtherApps: true) }
+        let current = active
+        if let editor = current?.pro == false ? current : editors.last(where: { !$0.pro }) {
+            editor.showWindow(nil)
         } else {
-            openPro()
+            light()
         }
+    }
+
+    @objc func showPro(_ sender: Any?) {
+        if !App.testing { NSApp.activate(ignoringOtherApps: true) }
+        openPro()
+    }
+
+    @objc func switchMode(_ sender: Any?) {
+        if active?.pro == true { showLight(sender) } else { showPro(sender) }
     }
 
     @objc func openDocument(_ sender: Any?) {

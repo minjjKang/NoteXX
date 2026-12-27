@@ -54,8 +54,18 @@ sed "s/>VERSION</>$version</g;s/-ARCH.xml/-$arch.xml/" assets/Info.plist > "$app
 plutil -lint "$app/Contents/Info.plist"
 cp target/release/NoteXX "$app/Contents/MacOS/"
 cp THIRD-PARTY-NOTICES.txt docs/macos.md "$app/Contents/Resources/"
+plugin="$app/Contents/PlugIns/NoteXX.docktileplugin"
+mkdir -p "$plugin/Contents/MacOS"
+sed "s/>VERSION</>$version</g" assets/DockTile.plist > "$plugin/Contents/Info.plist"
+plutil -lint "$plugin/Contents/Info.plist"
+xcrun clang -fobjc-arc -bundle -O2 -Wall -Werror -framework AppKit src/macos/DockTile.m \
+    -o "$plugin/Contents/MacOS/NoteXXDockTile"
+codesign --force --sign - "$plugin"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose "$app"
+if $check; then
+    xcrun swift scripts/verify-dock.swift "$app"
+fi
 if $package; then
     account=com.github.minjjKang.NoteXX
     bin="$NOTEXX_SPARKLE_DIR/bin"
