@@ -15,7 +15,7 @@ extension NSMenu {
 
     func group(_ title: String) -> NSMenu {
         let menu = NSMenu(title: title)
-        let item = NSMenuItem()
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.submenu = menu
         addItem(item)
         return menu
@@ -28,30 +28,32 @@ extension App {
     func makeMenu() -> NSMenu {
         let bar = NSMenu()
         let shift: NSEvent.ModifierFlags = [.command, .shift]
-        let app = bar.group("NoteXX")
-        app.item("NoteXX 정보", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        let title = edition?.title ?? "NoteXX"
+        let app = bar.group(title)
+        app.item("\(title) 정보", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
         #if SPARKLE
             updates.addMenuItems(to: app)
         #endif
         app.separator()
-        app.item("NoteXX 가리기", #selector(NSApplication.hide(_:)), "h")
+        app.item("\(title) 가리기", #selector(NSApplication.hide(_:)), "h")
         app.item("다른 앱 가리기", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
         app.item("모두 보기", #selector(NSApplication.unhideAllApplications(_:)))
         app.separator()
-        app.item("NoteXX 종료", #selector(NSApplication.terminate(_:)), "q")
+        app.item("\(title) 종료", #selector(NSApplication.terminate(_:)), "q")
 
         let file = bar.group("파일")
         file.item("새 창 또는 새 노트", #selector(newDocument), "n", target: self)
-        file.item("새 Light 탭", #selector(newTab), "t", target: self)
+        if edition != .pro { file.item("새 Light 탭", #selector(newTab), "t", target: self) }
         file.item("열기 또는 가져오기…", #selector(openDocument), "o", target: self)
-        if !App.testing && FileManager.default.fileExists(atPath: session.legacyFile.path) {
+        if edition != .pro && !App.testing && FileManager.default.fileExists(atPath: session.legacyFile.path)
+        {
             file.item("이전 Light 세션 가져오기…", #selector(importLegacySession(_:)), target: self)
         }
         file.item("Light / Pro 전환", #selector(switchMode), "o", shift, target: self)
         file.separator()
         file.item("저장", #selector(EditorWindow.saveDocument), "s")
         file.item("다른 이름으로 저장 또는 내보내기…", #selector(EditorWindow.saveAs), "s", shift)
-        file.item("Pro에 노트로 복사", #selector(EditorWindow.copyToPro))
+        if edition != .pro { file.item("Pro에 노트로 복사", #selector(EditorWindow.copyToPro)) }
         file.separator()
         file.item("닫기", #selector(EditorWindow.closeTab), "w")
 

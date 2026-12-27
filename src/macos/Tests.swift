@@ -12,6 +12,43 @@
     }
 
     extension App {
+        private func testEditions(in folder: URL) throws {
+            let lightApp = App(edition: .light)
+            let proApp = App(edition: .pro)
+            for app in [lightApp, proApp] {
+                app.dataFolder = folder
+                app.launched = true
+                let file = try require(app.makeMenu().item(withTitle: "파일")?.submenu)
+                try expect((file.item(withTitle: "새 Light 탭") == nil) == app.isPro)
+                try expect((file.item(withTitle: "Pro에 노트로 복사") == nil) == app.isPro)
+            }
+            try expect(lightApp.edition?.other == .pro && proApp.edition?.other == .light)
+            lightApp.openEdition(pro: lightApp.isPro, files: [])
+            let editor = try require(lightApp.editors.first)
+            let draft = "두 앱 사이의 미저장 글 💡"
+            editor.source.insertText(draft, replacementRange: NSRange(location: 0, length: 0))
+            try lightApp.session.write(lightApp.editors)
+            let snapshot = try Data(contentsOf: lightApp.session.file)
+            try expect(proApp.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
+            let notebook = try require(proApp.editors.first)
+            try expect(notebook.pro && proApp.editors.count == 1)
+            let transfer = try NoteCopy(title: "전달", text: editor.source.string).write()
+            defer { try? FileManager.default.removeItem(at: transfer) }
+            proApp.application(NSApp, open: [transfer])
+            try expect(proApp.editors.count == 1 && notebook.source.string == draft)
+            try expect(!FileManager.default.fileExists(atPath: transfer.path))
+            try expect(editor.dirty && !editor.pro && lightApp.editors.count == 1)
+            notebook.close()
+            try expect(proApp.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
+            try expect(proApp.editors.count == 1 && proApp.editors.first?.pro == true)
+            try expect(proApp.applicationShouldTerminate(NSApp) == .terminateNow)
+            try expect(try Data(contentsOf: lightApp.session.file) == snapshot)
+            for item in proApp.editors { item.close() }
+            try expect(lightApp.applicationShouldTerminate(NSApp) == .terminateNow)
+            editor.close()
+            try expect(NSApp.windows.allSatisfy { !$0.isVisible } && !NSApp.isActive)
+        }
+
         func testWindows() {
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             dataFolder = tmp
@@ -178,6 +215,7 @@
                 for editor in editors { editor.close() }
                 session.timer?.invalidate()
                 session.restoring = false
+                try testEditions(in: tmp.appendingPathComponent("Editions"))
                 print("NoteXX background AppKit tests passed")
             } catch {
                 FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
