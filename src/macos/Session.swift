@@ -33,8 +33,8 @@ struct LightTab: Codable {
         if let draft {
             try editor.load("restore", ["metadata": draft.metadata])
             editor.source.string = draft.text
-            editor.dirty = true
-            editor.status.stringValue = "초안 복원됨"
+            editor.dirty = !editor.isBlank
+            if editor.dirty { editor.status.stringValue = "초안 복원됨" }
         } else if let path {
             try editor.load("load", ["path": path])
         }

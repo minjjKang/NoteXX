@@ -59,7 +59,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
             status.stringValue = dirty ? "수정됨" : (path == nil ? "" : "저장됨")
         }
     }
-    var isBlank: Bool { !pro && path == nil && !dirty && source.string.isEmpty }
+    var isBlank: Bool { !pro && path == nil && source.string.isEmpty }
     var autoSave: Timer?
     var renderTimer: Timer?
     var mode = 0
@@ -166,7 +166,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
     }
 
     func modified() {
-        dirty = true
+        dirty = !isBlank
         guard pro else {
             app.scheduleSession()
             return
