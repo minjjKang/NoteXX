@@ -12,6 +12,71 @@
     }
 
     extension App {
+        private func testNavigation(_ editor: EditorWindow) throws {
+            let nav = try require(editor.navigation)
+            let window = try require(editor.window)
+            let item = try require(
+                proMenuItems.first { $0.action == #selector(EditorWindow.toggleNavigation) })
+            func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nav) }
+            let books = try require(editor.books.enclosingScrollView)
+            let notes = try require(editor.notes.enclosingScrollView)
+            func drag(_ x: CGFloat, _ y: CGFloat, dx: CGFloat = 0, dy: CGFloat = 0) throws {
+                let point = NSPoint(x: x, y: y)
+                let grip = try require(nav.hitTest(nav.convert(point, to: nav.superview)))
+                func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+                    try require(
+                        NSEvent.mouseEvent(
+                            with: type, location: nav.convert(point, to: nil), modifierFlags: [],
+                            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+                            clickCount: 1, pressure: 1))
+                }
+                let end = NSPoint(x: x + dx, y: y + dy)
+                grip.mouseDown(with: try event(.leftMouseDown, point))
+                grip.mouseDragged(with: try event(.leftMouseDragged, end))
+                grip.mouseUp(with: try event(.leftMouseUp, end))
+            }
+            try expect(editor.validateMenuItem(item) && item.state == .off)
+            try expect(frame(books).width > 140 && frame(books).maxX <= frame(notes).minX)
+            try expect(frame(notes).width > 175 && frame(notes).maxX <= frame(editor.panes).minX)
+            try expect(frame(editor.search).minX >= frame(books).maxX)
+            editor.search.stringValue = "기록"
+            let initial = nav.sizes
+            try drag(CGFloat(initial.books), 180, dx: 22)
+            try expect(nav.sizes.books == initial.books + 22 && nav.sizes.notes == initial.notes)
+            try drag(CGFloat(nav.sizes.books + nav.sizes.notes), 180, dx: 35)
+            let columns = nav.sizes
+            try expect(columns.notes == initial.notes + 35 && columns.books == initial.books + 22)
+            try expect(frame(editor.panes).minX == CGFloat(columns.books + columns.notes))
+            let selection = editor.source.selectedRange()
+            editor.toggleNavigation(nil)
+            try expect(editor.validateMenuItem(item) && item.state == .on)
+            try expect(frame(books).maxY <= frame(notes).minY && frame(notes).minX == frame(books).minX)
+            try expect(nav.sizes.books == 224 && frame(notes).width == 224)
+            try expect(frame(editor.search).maxY <= frame(books).minY && editor.search.stringValue == "기록")
+            let top = nav.sizes.height
+            try drag(90, CGFloat(top), dy: 23)
+            try drag(224, 150, dx: 41)
+            try expect(nav.sizes.height == top + 23 && frame(books).width == 265 && frame(notes).width == 265)
+            try expect(editor.dirty && editor.source.selectedRange() == selection)
+            let other = Core()
+            let _: Document = try other.call("library", ["path": dataFolder.path])
+            let saved = other.navigation(in: nav.bounds.size)
+            try expect(saved.stacked && saved.books == 265 && saved.height == top + 23)
+            editor.toggleNavigation(nil)
+            try expect(nav.sizes.books == columns.books && nav.sizes.notes == columns.notes)
+            try expect(frame(editor.search).minX >= frame(books).maxX && editor.search.stringValue == "기록")
+            editor.search.stringValue = ""
+            let oldFrame = window.frame
+            window.setFrame(NSRect(x: 0, y: 0, width: 800, height: 420), display: false)
+            window.contentView?.layoutSubtreeIfNeeded()
+            try expect(
+                frame(editor.panes).width >= 380 && frame(books).height > 100 && frame(notes).height > 100)
+            window.setFrame(oldFrame, display: false)
+            window.contentView?.layoutSubtreeIfNeeded()
+            try expect(frame(editor.panes).minX == CGFloat(columns.books + columns.notes))
+            try expect(!window.isVisible && !NSApp.isActive)
+        }
+
         func testWindows() {
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             dataFolder = tmp
@@ -42,7 +107,7 @@
                 try expect(first.mode == 0 && first.panes.arrangedSubviews.count == 1)
                 try expect(
                     first.window?.toolbar?.items.contains { $0.itemIdentifier.rawValue == "view" } == false)
-                try expect(proMenuItems.count == 6 && proMenuItems.allSatisfy { $0.isHidden })
+                try expect(proMenuItems.count == 8 && proMenuItems.allSatisfy { $0.isHidden })
                 first.source.insertText("추가 ", replacementRange: NSRange(location: 0, length: 0))
                 try expect(first.dirty && first.save())
                 let saved = try String(contentsOf: url, encoding: .utf8)
@@ -116,6 +181,7 @@
                 try expect(pro.sourceScroll.frame.width > 200 && pro.sourceScroll.frame.height > 200)
                 pro.source.insertText("# 기록\n- [ ] 확인", replacementRange: NSRange(location: 0, length: 0))
                 try expect(pro.dirty)
+                try testNavigation(pro)
                 RunLoop.main.run(until: Date().addingTimeInterval(1.2))
                 try expect(!pro.dirty)
                 let disk = try String(contentsOfFile: require(pro.path), encoding: .utf8)

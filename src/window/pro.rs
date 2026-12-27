@@ -24,7 +24,7 @@ impl Window {
         let (library, view) = Library::open(data)?;
         let mut w = Self::empty(settings, offset, Some(library))?;
         let lib = w.library.as_ref().unwrap();
-        w.frame.screen.borrow_mut().pro.as_mut().unwrap().widths = lib.widths;
+        w.frame.screen.borrow_mut().pro.as_mut().unwrap().navigation = lib.navigation;
         let mut initial = lib.selected;
         let (tab, warning) = w.read_book(lib, &mut initial)?;
         w.library.as_mut().unwrap().selected = initial;
@@ -155,8 +155,8 @@ impl Window {
 
     fn remember_note(&self) {
         if let Some(lib) = &self.library {
-            let widths = self.frame.screen.borrow().pro.as_ref().unwrap().widths;
-            if lib.remember(self.view(), widths).is_err() {
+            let navigation = self.frame.screen.borrow().pro.as_ref().unwrap().navigation;
+            if lib.remember(self.view(), navigation).is_err() {
                 self.frame.notice("마지막 노트 위치를 기록하지 못했습니다.");
             }
         }
@@ -713,14 +713,26 @@ impl Window {
                 self.frame.reflow();
                 self.frame.focus_body();
             }
-            Lib::Sidebar => {
-                if self
-                    .frame
-                    .scale
-                    .get()
-                    .dip(self.frame.layout.borrow().area.w)
-                    < 860
+            Lib::StackLists => {
                 {
+                    let mut screen = self.frame.screen.borrow_mut();
+                    let view = screen.pro.as_mut().unwrap();
+                    view.navigation.stacked = !view.navigation.stacked;
+                    view.collapsed = false;
+                }
+                self.frame.reflow();
+                self.frame.preview_later();
+                self.remember_note();
+            }
+            Lib::Sidebar => {
+                let layout = self.frame.layout.borrow();
+                let compact = !self.frame.screen.borrow().pro.as_ref().unwrap().fits(
+                    layout.area.w,
+                    layout.status.y - layout.title.bottom(),
+                    layout.scale,
+                );
+                drop(layout);
+                if compact {
                     event::invoke(owner, Cmd::Show(Menu::Books));
                 } else {
                     let mut d = self.frame.screen.borrow_mut();
@@ -1024,6 +1036,24 @@ mod tests {
         w.autosave();
         w.filter_changed();
         assert!(w.library.as_ref().unwrap().visible.is_empty());
+    }
+
+    #[test]
+    fn toggling_stacked_lists_preserves_the_active_editor_and_remembers_the_choice() {
+        let _guard = test_ui();
+        let (data, mut w) = test_pro();
+        let ed = w.source();
+        ed.replace("편집 중");
+        w.content_changed(ed.0);
+        let command = Cmd::Library(Lib::StackLists);
+        w.edit_command(command).unwrap();
+        assert_eq!(ed.0, w.source().0);
+        assert_eq!(w.source().text().unwrap(), "편집 중");
+        assert!(w.dirty());
+        assert!(Library::open(&data.0).unwrap().0.navigation.stacked);
+        w.edit_command(command).unwrap();
+        assert!(!Library::open(&data.0).unwrap().0.navigation.stacked);
+        assert!(w.dirty());
     }
 
     #[test]

@@ -4,6 +4,7 @@
 #[cfg(windows)]
 use crate::document::wide_os;
 use crate::document::{self, Format, Stamp};
+use crate::navigation::Navigation;
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -44,8 +45,8 @@ fn modified(meta: &fs::Metadata) -> u64 {
 struct Bookmark {
     selected: PathBuf,
     view: View,
-    #[serde(default)]
-    widths: [i32; 2],
+    #[serde(flatten)]
+    navigation: Navigation,
 }
 
 pub struct Note {
@@ -162,7 +163,7 @@ pub struct Library {
     pub selected: Position,
     pub visible: Vec<Position>,
     pub filtering: bool,
-    pub widths: [i32; 2],
+    pub navigation: Navigation,
     cached_bytes: usize,
 }
 
@@ -295,10 +296,10 @@ impl Library {
             .unwrap_or(Bookmark {
                 selected: PathBuf::new(),
                 view: View::Split,
-                widths: [0; 2],
+                navigation: Navigation::default(),
             });
         let mut lib = Self::scan(data, &bookmark.selected)?;
-        lib.widths = bookmark.widths;
+        lib.navigation = bookmark.navigation;
         Ok((lib, bookmark.view))
     }
 
@@ -363,7 +364,7 @@ impl Library {
             selected: Position { book: active, note },
             visible: Vec::new(),
             filtering: false,
-            widths: [0; 2],
+            navigation: Navigation::default(),
             cached_bytes: 0,
         };
         library.filter("");
@@ -378,14 +379,14 @@ impl Library {
             &self.data,
             target.strip_prefix(self.root()).unwrap_or(target),
         )?;
-        lib.widths = self.widths;
+        lib.navigation = self.navigation;
         Ok(lib)
     }
-    pub fn remember(&self, view: View, widths: [i32; 2]) -> io::Result<()> {
+    pub fn remember(&self, view: View, navigation: Navigation) -> io::Result<()> {
         let path = self.data.join("pro.json");
         let bookmark = Bookmark {
             selected: self.relative(self.selected),
-            widths,
+            navigation,
             view,
         };
         document::store(&path, &serde_json::to_vec(&bookmark)?, Stamp::of(&path)?)
@@ -696,7 +697,7 @@ pub(crate) mod tests {
         let renamed = lib.rename_book("새 프로젝트").unwrap();
         assert!(!two.exists());
         let lib = lib.reload(&renamed).unwrap();
-        lib.remember(View::Styled, [0; 2]).unwrap();
+        lib.remember(View::Styled, lib.navigation).unwrap();
         let (restored, view) = Library::open(&data.0).unwrap();
         assert_eq!(view, View::Styled);
         assert_eq!(restored.current(), renamed);
@@ -712,6 +713,29 @@ pub(crate) mod tests {
         empty.remove_book().unwrap();
         assert!(!empty.folder().exists());
         assert!(Library::open(&data.0).unwrap().0.remove_book().is_err());
+    }
+
+    #[test]
+    fn old_column_widths_survive_stacked_navigation_and_reload() {
+        let data = Scratch::new();
+        fs::write(
+            data.0.join("pro.json"),
+            br#"{"selected":"","view":"Preview","widths":[200,270]}"#,
+        )
+        .unwrap();
+        let (mut lib, view) = Library::open(&data.0).unwrap();
+        assert_eq!(view, View::Preview);
+        assert_eq!(lib.navigation.widths, [200, 270]);
+        assert!(!lib.navigation.stacked);
+        lib.navigation.stacked = true;
+        lib.navigation.drag(1100, 600, false, 320);
+        lib.navigation.drag(1100, 600, true, 240);
+        lib.remember(view, lib.navigation).unwrap();
+        let restored = Library::open(&data.0).unwrap().0;
+        assert_eq!(
+            restored.reload(&restored.current()).unwrap().navigation,
+            lib.navigation
+        );
     }
 
     #[test]
@@ -735,10 +759,17 @@ pub(crate) mod tests {
         let renamed = lib.rename_book("참고").unwrap();
         assert_eq!(renamed, child.join("참고").join("요약.md"));
         let lib = lib.reload(&renamed).unwrap();
-        lib.remember(View::Write, [210, 260]).unwrap();
+        lib.remember(
+            View::Write,
+            Navigation {
+                widths: [210, 260],
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let (lib, _) = Library::open(&data.0).unwrap();
         assert_eq!(lib.current(), renamed);
-        assert_eq!(lib.widths, [210, 260]);
+        assert_eq!(lib.navigation.widths, [210, 260]);
         assert_eq!(lib.book().leaf(), "참고");
         assert!(lib
             .trash_note()
@@ -801,7 +832,7 @@ pub(crate) mod tests {
             serde_json::to_vec(&Bookmark {
                 selected: outside.clone(),
                 view: View::Preview,
-                widths: [0; 2],
+                navigation: Navigation::default(),
             })
             .unwrap(),
         )

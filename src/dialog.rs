@@ -396,6 +396,14 @@ pub fn menu(
                     d.settings.hide_markdown,
                 );
             }
+            if let Some(pro) = &d.pro {
+                m.check(
+                    "노트북과 노트를 한 열로 표시(&N)",
+                    Cmd::Library(Lib::StackLists),
+                    pro.navigation.stacked,
+                );
+                m.sep();
+            }
             m.check("자동 줄 바꿈(&W)\tAlt+Z", Cmd::Wrap, d.current_view().wrap);
             m.item("확대\tCtrl++", Cmd::Zoom(10));
             m.item("축소\tCtrl+-", Cmd::Zoom(-10));

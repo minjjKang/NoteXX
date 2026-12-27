@@ -1092,7 +1092,11 @@ impl Canvas<'_> {
             }
             Cmd::Divider | Cmd::BooksDivider | Cmd::NotesDivider => {
                 let line = if hot || pressed { c.accent } else { c.line };
-                self.rect(Rect::new(r.mid_x(), r.y, 1, r.h), line);
+                if cmd == Cmd::BooksDivider && ui.layout.panes.notes.x == 0 {
+                    self.rect(Rect::new(r.x, r.mid_y(), r.w, 1), line);
+                } else {
+                    self.rect(Rect::new(r.mid_x(), r.y, 1, r.h), line);
+                }
             }
             _ => (),
         }

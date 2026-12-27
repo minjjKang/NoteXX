@@ -8,6 +8,7 @@ use crate::{
     document::{self, Encoding, Eol, Format, Stamp},
     font::{self, Font},
     markdown::{self, Mark},
+    navigation::PaneSizes,
     notebook::{self, Library, Position, View},
 };
 use serde::Deserialize;
@@ -276,7 +277,7 @@ impl Editor {
         let lib = self.library.as_mut().ok_or_else(invalid)?;
         let target = match op {
             Request::Remember { view } => {
-                lib.remember(view, [0; 2])?;
+                lib.remember(view, lib.navigation)?;
                 return Ok(json!({}));
             }
             Request::Search { name } => {
@@ -377,6 +378,37 @@ fn catalogue(lib: &Library) -> Value {
         "note":lib.visible.iter().position(|&p|p==lib.selected),
         "folder":lib.folder(),"leaf":lib.book().leaf(),
         "title":lib.note_at(lib.selected).map(|n|n.explicit_title())})
+}
+
+// Layout also runs before the library is loaded, when default sizes are enough.
+#[no_mangle]
+extern "C" fn nx_navigation(editor: &Editor, width: i32, height: i32) -> PaneSizes {
+    editor
+        .library
+        .as_ref()
+        .map(|lib| lib.navigation)
+        .unwrap_or_default()
+        .sizes(width, height)
+}
+
+#[no_mangle]
+extern "C" fn nx_resize_navigation(
+    editor: &mut Editor,
+    width: i32,
+    height: i32,
+    first: bool,
+    position: i32,
+) {
+    if let Some(lib) = &mut editor.library {
+        lib.navigation.drag(width, height, first, position);
+    }
+}
+
+#[no_mangle]
+extern "C" fn nx_stack_lists(editor: &mut Editor, stacked: bool) {
+    if let Some(lib) = &mut editor.library {
+        lib.navigation.stacked = stacked;
+    }
 }
 
 // Swift's Core owns the Box and frees each JSON reply after decoding it.

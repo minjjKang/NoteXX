@@ -58,6 +58,7 @@ pub enum LibraryCmd {
     OpenFolder,
     OpenTrash,
     Sidebar,
+    StackLists,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -262,6 +263,7 @@ impl Cmd {
             Library(LibraryCmd::ClearFilter) => "검색 지우기 (Esc)",
             Library(LibraryCmd::Refresh) => "노트북 새로 고침 (F5)",
             Library(LibraryCmd::OpenFolder) => "현재 노트북 폴더 열기",
+            Library(LibraryCmd::StackLists) => "노트북과 노트를 한 열로 표시",
             Library(LibraryCmd::Sidebar) => "노트북과 노트 목록 표시/숨기기",
             Show(Menu::Book) => "노트북 관리",
             Show(Menu::Note) => "노트 관리",

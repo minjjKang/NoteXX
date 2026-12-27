@@ -1555,32 +1555,37 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             {
                 let l = frame.layout.borrow();
                 let scale = frame.scale.get();
-                let bw = l.panes.books.w;
-                let nw = l.panes.notes.w;
-                let limit = (l.area.w - scale.px(380)).max(bw + nw);
-                let widths = if cmd == Cmd::BooksDivider {
-                    [
-                        scale.dip(pt.x.clamp(scale.px(156), limit - nw)),
-                        scale.dip(nw),
-                    ]
+                let first = cmd == Cmd::BooksDivider;
+                let vertical_drag = first && l.panes.notes.x == 0;
+                let position = if vertical_drag {
+                    pt.y - l.panes.books.y
                 } else {
-                    [
-                        scale.dip(bw),
-                        scale.dip((pt.x - bw).clamp(scale.px(190), limit - bw)),
-                    ]
+                    pt.x
+                };
+                let changed = {
+                    let mut screen = frame.screen.borrow_mut();
+                    let nav = &mut screen.pro.as_mut().unwrap().navigation;
+                    let old = *nav;
+                    nav.drag(
+                        scale.dip(l.area.w),
+                        scale.dip(l.panes.notes.bottom() - l.panes.books.y),
+                        first,
+                        scale.dip(position.max(0)),
+                    );
+                    old != *nav
                 };
                 drop(l);
-                if frame
-                    .screen
-                    .borrow()
-                    .pro
-                    .as_ref()
-                    .is_some_and(|v| v.widths != widths)
-                {
-                    frame.screen.borrow_mut().pro.as_mut().unwrap().widths = widths;
+                if changed {
                     frame.arrange(Arrange::Resize);
                 }
-                SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
+                SetCursor(LoadCursorW(
+                    null_mut(),
+                    if vertical_drag {
+                        IDC_SIZENS
+                    } else {
+                        IDC_SIZEWE
+                    },
+                ));
             } else if frame.pressed.get() == Some(Cmd::Divider) {
                 let body = frame.layout.borrow().body;
                 let split = ((pt.x - body.x) * 1000 / body.w.max(1)).clamp(250, 750);
@@ -1608,7 +1613,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         WM_SETCURSOR
             if lp as u16 as u32 == HTCLIENT && frame.hover.get().is_some_and(Cmd::divider) =>
         {
-            SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
+            let vertical_drag = frame.hover.get() == Some(Cmd::BooksDivider)
+                && frame.layout.borrow().panes.notes.x == 0;
+            SetCursor(LoadCursorW(
+                null_mut(),
+                if vertical_drag {
+                    IDC_SIZENS
+                } else {
+                    IDC_SIZEWE
+                },
+            ));
             return 1;
         }
         WM_LBUTTONDOWN | WM_NCLBUTTONDOWN

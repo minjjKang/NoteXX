@@ -102,7 +102,7 @@ impl Row {
 #[derive(Default, Clone)]
 pub struct NotebookView {
     pub revision: u64,
-    pub widths: [i32; 2],
+    pub navigation: crate::navigation::Navigation,
     pub book: String,
     pub book_empty: bool,
     pub has_children: bool,
@@ -118,6 +118,14 @@ pub struct NotebookView {
 }
 
 impl NotebookView {
+    pub fn fits(&self, width: i32, height: i32, scale: Scale) -> bool {
+        if self.navigation.stacked {
+            width >= scale.px(620) && height >= scale.px(crate::navigation::MIN_STACK_HEIGHT)
+        } else {
+            width >= scale.px(860)
+        }
+    }
+
     pub fn can_move(&self, row: usize, book: usize, revision: u64) -> bool {
         self.revision == revision
             && book < self.books.len()
@@ -571,26 +579,36 @@ impl Layout {
         let scale = self.scale;
         let p = |n| scale.px(n);
         let height = p(56);
-        let wide = !view.collapsed && full.w >= p(860);
+        let wide = !view.collapsed && view.fits(full.w, full.h, scale);
         let mut header = Rect::new(0, full.y, full.w, height);
         if wide {
-            let preferred = |i: usize, default| {
-                if view.widths[i] <= 0 {
-                    default
-                } else {
-                    p(view.widths[i].min(4096))
-                }
-            };
-            let available = full.w - p(380);
-            let bw =
-                preferred(0, (full.w / 6).clamp(p(172), p(214))).clamp(p(156), available - p(190));
-            let nw = preferred(1, (full.w / 5).clamp(p(194), p(262))).clamp(p(190), available - bw);
+            let size = view.navigation.sizes(scale.dip(full.w), scale.dip(full.h));
+            let bw = p(size.books);
+            let nw = p(size.notes);
             let grip = p(4);
-            for (cmd, x) in [(Cmd::BooksDivider, bw), (Cmd::NotesDivider, bw + nw)] {
-                self.add(cmd, Rect::new(x - grip, full.y, 2 * grip, full.h));
-            }
-            let books = Rect::new(0, full.y, bw, full.h);
-            let notes = Rect::new(bw, full.y, nw, full.h);
+            let books = Rect::new(
+                0,
+                full.y,
+                bw,
+                if size.stacked { p(size.height) } else { full.h },
+            );
+            let notes = if size.stacked {
+                self.add(
+                    Cmd::BooksDivider,
+                    Rect::new(0, books.bottom() - grip, bw - grip, 2 * grip),
+                );
+                Rect::new(0, books.bottom(), nw, full.h - books.h)
+            } else {
+                self.add(
+                    Cmd::BooksDivider,
+                    Rect::new(bw - grip, full.y, 2 * grip, full.h),
+                );
+                Rect::new(bw, full.y, nw, full.h)
+            };
+            self.add(
+                Cmd::NotesDivider,
+                Rect::new(notes.right() - grip, full.y, 2 * grip, full.h),
+            );
             self.panes.books = books;
             self.panes.notes = notes;
             let y = full.y + p(12);
@@ -607,15 +625,15 @@ impl Layout {
                 PRO_BORDER,
                 full.y + height,
                 bw - grip - PRO_BORDER,
-                full.h - height,
+                books.h - height - if size.stacked { grip } else { 0 },
             );
             if view.note.is_some() {
                 self.add(
                     Cmd::Library(Lib::NewNote),
-                    Rect::new(notes.right() - p(111), y, p(98), p(32)),
+                    Rect::new(notes.right() - p(111), notes.y + p(12), p(98), p(32)),
                 );
             }
-            self.panes.filter = Rect::new(notes.x + p(12), full.y + height, nw - p(24), p(32));
+            self.panes.filter = Rect::new(notes.x + p(12), notes.y + height, nw - p(24), p(32));
             let field = self.panes.filter;
             if view.filtering {
                 self.add(
@@ -948,7 +966,10 @@ mod tests {
     fn sidebar_grips_resize_independently_and_leave_room_for_editor() {
         let mut d = Display {
             pro: Some(NotebookView {
-                widths: [211, 275],
+                navigation: crate::navigation::Navigation {
+                    widths: [211, 275],
+                    ..Default::default()
+                },
                 note: Some("제목".into()),
                 ..Default::default()
             }),
@@ -957,7 +978,7 @@ mod tests {
         let l = Layout::build(1120, 650, Scale(96), &d);
         assert_eq!(l.hit(211, 260), Some(Cmd::BooksDivider));
         assert_eq!(l.hit(486, 260), Some(Cmd::NotesDivider));
-        d.pro.as_mut().unwrap().widths = [i32::MAX, i32::MAX];
+        d.pro.as_mut().unwrap().navigation.widths = [i32::MAX, i32::MAX];
         let l = Layout::build(860, 500, Scale(96), &d);
         assert!(l.body.w >= 380 && l.panes.title_field.w > 0);
         assert!(l.panes.book_list.x >= PRO_BORDER);
@@ -966,6 +987,46 @@ mod tests {
         assert!(l.button(Cmd::Show(Menu::Heading)).is_some());
         assert!(l.button(Cmd::Mark(Mark::Bold)).is_some());
         assert!(l.button(Cmd::Show(Menu::Format)).is_some());
+    }
+
+    #[test]
+    fn stacked_lists_have_separate_grips_and_keep_controls_in_their_own_pane() {
+        let mut d = Display {
+            pro: Some(NotebookView {
+                navigation: crate::navigation::Navigation {
+                    stacked: true,
+                    stack_width: 245,
+                    book_height: 185,
+                    ..Default::default()
+                },
+                note: Some("노트".into()),
+                filtering: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for scale in [Scale(96), Scale(144), Scale(192)] {
+            let l = Layout::build(scale.px(800), scale.px(550), scale, &d);
+            let p = &l.panes;
+            assert_eq!(p.books.bottom(), p.notes.y);
+            assert_eq!(p.books.w, p.notes.w);
+            assert_eq!(p.books.w, l.body.x);
+            assert_eq!(
+                l.hit(p.books.mid_x(), p.books.bottom()),
+                Some(Cmd::BooksDivider)
+            );
+            assert_eq!(
+                l.hit(p.notes.right(), p.notes.mid_y()),
+                Some(Cmd::NotesDivider)
+            );
+            assert!(p.book_list.bottom() < p.notes.y && p.filter.bottom() < p.note_list.y);
+            assert!(l.button(Cmd::Library(Lib::NewNote)).unwrap().y > p.notes.y);
+            assert!(p.note_list.h > 0 && p.note_list.bottom() == l.status.y);
+            let narrow = Layout::build(scale.px(550), scale.px(550), scale, &d);
+            assert!(narrow.button(Cmd::Show(Menu::Books)).is_some());
+        }
+        d.pro.as_mut().unwrap().collapsed = true;
+        assert_eq!(Layout::build(1100, 550, Scale(96), &d).panes.books.w, 0);
     }
 
     #[test]

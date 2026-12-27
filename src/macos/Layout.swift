@@ -23,14 +23,10 @@ private func stack(_ views: [NSView], vertical: Bool = false, padding: CGFloat =
     return s
 }
 
-private func divider(vertical: Bool = false) -> NSBox {
+private func divider() -> NSBox {
     let line = NSBox()
     line.boxType = .separator
-    if vertical {
-        line.widthAnchor.constraint(equalToConstant: 1).isActive = true
-    } else {
-        line.heightAnchor.constraint(equalToConstant: 1).isActive = true
-    }
+    line.heightAnchor.constraint(equalToConstant: 1).isActive = true
     return line
 }
 
@@ -107,9 +103,8 @@ extension EditorWindow {
         }
         let footer = stack([position, NSView(), status, encoding, eol], padding: 10)
         let content = pro ? stack([stack([titleField], padding: 16), divider(), area], vertical: true) : area
-        let main = pro ? stack([sidebar(), divider(vertical: true), content]) : content
-        (main as? NSStackView)?.spacing = 0
-        if pro { content.trailingAnchor.constraint(equalTo: main.trailingAnchor).isActive = true }
+        if pro { navigation = makeNavigation(content: content) }
+        let main: NSView = navigation ?? content
         let root = stack([main, divider(), footer], vertical: true)
         root.fill(window!.contentView!)
         main.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
@@ -123,8 +118,8 @@ extension EditorWindow {
         updateMode()
     }
 
-    func sidebar() -> NSView {
-        func section(_ text: String, _ table: NSTableView, _ action: Selector, _ tip: String) -> NSView {
+    func makeNavigation(content: NSView) -> ProNavigationView {
+        func section(_ text: String, _ table: NSTableView, _ action: Selector, _ tip: String) -> NSStackView {
             let label = NSTextField(labelWithString: text)
             label.font = .systemFont(ofSize: 12, weight: .semibold)
             label.textColor = .secondaryLabelColor
@@ -134,6 +129,7 @@ extension EditorWindow {
             add.isBordered = false
             add.toolTip = tip
             let header = stack([label, NSView(), add], padding: 12)
+            header.heightAnchor.constraint(equalToConstant: 36).isActive = true
             let column = NSTableColumn(identifier: .init(text))
             column.resizingMask = .autoresizingMask
             table.addTableColumn(column)
@@ -147,21 +143,18 @@ extension EditorWindow {
             table.setAccessibilityLabel(text)
             let scroll = NSScrollView()
             scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
             scroll.drawsBackground = false
             scroll.documentView = table
             return stack([header, scroll], vertical: true)
         }
-        let sidebar = NSVisualEffectView()
-        sidebar.material = .sidebar
-        sidebar.widthAnchor.constraint(equalToConstant: 224).isActive = true
         search.placeholderString = "제목 및 본문 검색"
         search.delegate = self
-        let top = section("노트북", books, #selector(addBook), "새 노트북")
-        let bottom = section("노트", notes, #selector(addNote), "새 노트")
-        let side = stack([stack([search], padding: 12), top, divider(), bottom], vertical: true)
-        side.fill(sidebar)
-        top.heightAnchor.constraint(equalTo: side.heightAnchor, multiplier: 0.32).isActive = true
-        return sidebar
+        return ProNavigationView(
+            owner: self,
+            books: section("노트북", books, #selector(addBook), "새 노트북"),
+            notes: section("노트", notes, #selector(addNote), "새 노트"),
+            search: stack([search], padding: 12), content: content)
     }
 }
 

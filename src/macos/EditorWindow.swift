@@ -41,6 +41,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
     let status = NSTextField(labelWithString: "")
     let encoding = NSPopUpButton()
     let eol = NSPopUpButton()
+    var navigation: ProNavigationView?
     let books = NSTableView()
     let notes = NSTableView()
     let search = NSSearchField()
@@ -117,7 +118,10 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
             app.scheduleSession()
         }
         if op == "newNote" && mode == 2 { mode = 1 }
-        if let view = doc.view { mode = Self.viewKeys.firstIndex(of: view) ?? 1 }
+        if let view = doc.view {
+            mode = Self.viewKeys.firstIndex(of: view) ?? 1
+            navigation?.updateArrangement()
+        }
         dirty = false
         updateMode()
         updatePosition()
@@ -257,6 +261,21 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
         }
     }
 
+    func rememberLayout() {
+        guard pro && catalogue != nil else { return }
+        do {
+            let _: ResultInfo = try core.call("remember", ["view": Self.viewKeys[mode]])
+        } catch { showError(error) }
+    }
+
+    @objc func toggleNavigation(_ sender: Any?) {
+        guard let navigation else { return }
+        core.stackLists(!navigation.sizes.stacked)
+        navigation.updateArrangement()
+        rememberLayout()
+        scheduleRender()
+    }
+
     func canClose() -> Bool {
         if pro {
             guard commitNote() else {
@@ -273,9 +292,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
                 default: return false
                 }
             }
-            do {
-                let _: ResultInfo = try core.call("remember", ["view": Self.viewKeys[mode]])
-            } catch { showError(error) }
+            rememberLayout()
             return true
         }
         guard dirty else { return true }
@@ -338,6 +355,9 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
         case #selector(setMode):
             item.state = mode == item.tag ? .on : .off
             return pro && path != nil
+        case #selector(toggleNavigation):
+            item.state = navigation?.sizes.stacked == true ? .on : .off
+            return pro
         case #selector(toggleWrap): item.state = wrap ? .on : .off
         default: break
         }

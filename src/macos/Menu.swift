@@ -100,6 +100,8 @@ extension App {
                 label, #selector(EditorWindow.setMode), ["e", "p", "p"][i], i == 2 ? .command : shift, tag: i)
         }
         view.separator()
+        view.item("노트북과 노트를 한 열로 표시", #selector(EditorWindow.toggleNavigation))
+        view.separator()
         proMenuItems += view.items
         proMenuItems.forEach { $0.isHidden = true }
         view.item("자동 줄 바꿈", #selector(EditorWindow.toggleWrap))

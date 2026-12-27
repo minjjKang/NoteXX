@@ -59,6 +59,16 @@ final class Core {
     private let editor = nx_create()
     deinit { nx_destroy(editor) }
 
+    func navigation(in size: CGSize) -> PaneSizes {
+        nx_navigation(editor, Int32(size.width), Int32(size.height))
+    }
+
+    func resizeNavigation(in size: CGSize, first: Bool, position: CGFloat) {
+        nx_resize_navigation(editor, Int32(size.width), Int32(size.height), first, Int32(position.rounded()))
+    }
+
+    func stackLists(_ stacked: Bool) { nx_stack_lists(editor, stacked) }
+
     func call<T: Decodable>(_ op: String, _ args: [String: Any] = [:], text: String = "") throws -> T {
         guard !text.utf8.contains(0) else {
             throw EditorError(message: "널 문자가 있는 문서는 저장할 수 없습니다.")

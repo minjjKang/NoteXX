@@ -22,6 +22,7 @@ mod images;
 #[cfg(windows)]
 mod layout;
 mod markdown;
+mod navigation;
 mod notebook;
 #[cfg(windows)]
 mod paint;
