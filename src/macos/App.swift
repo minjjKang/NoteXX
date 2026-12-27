@@ -44,15 +44,6 @@ final class App: NSObject, NSApplicationDelegate {
     #if SPARKLE
         let updates = Updates()
     #endif
-    // Unbundled Cargo builds keep the single-process editor for development.
-    let edition: Edition?
-    var isPro: Bool { edition == .pro || (edition == nil && active?.pro == true) }
-
-    init(edition: Edition? = Bundle.main.bundleIdentifier.flatMap(Edition.init(rawValue:))) {
-        self.edition = edition
-        super.init()
-    }
-
     lazy var session = LightSession(folder: dataFolder)
     var pendingFiles: [URL] = []
     var launched = false
@@ -64,7 +55,10 @@ final class App: NSObject, NSApplicationDelegate {
         .appendingPathComponent("NoteXX", isDirectory: true)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        var pro = edition == .pro
+        #if SPARKLE
+            updates.start()
+        #endif
+        var pro = false
         var options = true
         var files = pendingFiles
         pendingFiles.removeAll()
@@ -79,40 +73,32 @@ final class App: NSObject, NSApplicationDelegate {
                 files.append(URL(fileURLWithPath: arg))
             }
         }
-        if let edition, pro != (edition == .pro) {
-            edition.other.launch(files: files) { NSApp.terminate(nil) }
-            return
-        }
-        #if SPARKLE
-            updates.start()
-        #endif
         launched = true
-        openEdition(pro: pro, files: files)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    func openEdition(pro: Bool, files: [URL]) {
         if pro {
             openPro()?.importFiles(files)
-            return
+        } else {
+            restoreLight()
+            openFiles(files)
         }
-        restoreLight()
-        openFiles(files)
         if editors.isEmpty {
             let empty = light()
             if FileManager.default.fileExists(atPath: session.legacyFile.path) {
                 empty.status.stringValue = "파일 메뉴에서 이전 Light 세션 가져오기"
             }
         }
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func application(_ sender: NSApplication, open urls: [URL]) {
         let files = urls.filter { $0.isFileURL }
-        if launched { openEdition(pro: isPro, files: files) } else { pendingFiles.append(contentsOf: files) }
+        if launched { openFiles(files) } else { pendingFiles.append(contentsOf: files) }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag && editors.isEmpty { openEdition(pro: isPro, files: []) }
+        if !flag && editors.isEmpty {
+            restoreLight()
+            if editors.isEmpty { light() }
+        }
         return true
     }
 
@@ -182,15 +168,13 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     @objc func newDocument(_ sender: Any?) {
-        if isPro { openPro()?.change("newNote") } else { light() }
+        if let editor = active, editor.pro { editor.change("newNote") } else { light() }
     }
 
     @objc func newTab(_ sender: Any?) { light(tabIn: active) }
 
     @objc func switchMode(_ sender: Any?) {
-        if let edition {
-            edition.other.launch()
-        } else if active?.pro == true {
+        if active?.pro == true {
             if let editor = editors.last(where: { !$0.pro }) { editor.showWindow(nil) } else { light() }
         } else {
             openPro()
@@ -200,10 +184,10 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func openDocument(_ sender: Any?) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
-        let pro = isPro
-        if pro { panel.prompt = "가져오기" }
+        let editor = active
+        if editor?.pro == true { panel.prompt = "가져오기" }
         guard panel.runModal() == .OK else { return }
-        openEdition(pro: pro, files: panel.urls)
+        if let editor, editor.pro { editor.importFiles(panel.urls) } else { openFiles(panel.urls) }
     }
 
     @objc func help(_ sender: Any?) {

@@ -89,24 +89,12 @@ extension EditorWindow: NSTableViewDataSource, NSTableViewDelegate, NSSearchFiel
     }
 
     func importFiles(_ urls: [URL]) {
-        for url in urls {
-            do {
-                if let copy = try NoteCopy.read(url) {
-                    change("copy", ["name": copy.title], text: copy.text)
-                } else {
-                    change("import", ["path": url.path])
-                }
-            } catch { showError(error) }
-        }
+        for url in urls { change("import", ["path": url.path]) }
     }
 
     @objc func copyToPro(_ sender: Any?) {
         let title = path.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? ""
-        if app.edition == .light {
-            Edition.pro.launch(copy: NoteCopy(title: title, text: source.string))
-        } else {
-            app.openPro()?.change("copy", ["name": title], text: source.string)
-        }
+        app.openPro()?.change("copy", ["name": title], text: source.string)
     }
 
     @objc func titleEntered(_ sender: Any?) {
