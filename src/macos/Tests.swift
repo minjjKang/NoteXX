@@ -186,6 +186,7 @@
                 try expect(!pro.dirty)
                 let disk = try String(contentsOfFile: require(pro.path), encoding: .utf8)
                 try expect(disk.contains("기록") && pro.preview.string.contains("확인"))
+                try expect(!pro.titleField.isBordered && pro.titleField.focusRingType == .none)
                 pro.titleField.stringValue = "작업 일지"
                 try expect(pro.commitNote())
                 try expect(pro.path?.hasSuffix("작업 일지.md") == true)

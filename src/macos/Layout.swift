@@ -76,6 +76,7 @@ extension EditorWindow {
             titleField.placeholderString = "노트 제목"
             titleField.font = .systemFont(ofSize: 19, weight: .semibold)
             titleField.isBordered = false
+            titleField.focusRingType = .none
             titleField.drawsBackground = false
             titleField.target = self
             titleField.action = #selector(titleEntered)
