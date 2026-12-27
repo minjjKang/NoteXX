@@ -1,0 +1,7 @@
+// One editor per window. All calls are synchronous on the AppKit main thread.
+typedef struct Editor Editor;
+Editor * _Nonnull nx_create(void);
+void nx_destroy(Editor * _Nonnull editor);
+char * _Nonnull nx_request(Editor * _Nonnull editor, const char * _Nonnull json,
+                           const char * _Nonnull text);
+void nx_release(char * _Nonnull reply);

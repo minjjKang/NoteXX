@@ -1,5 +1,6 @@
 use std::cell::Cell;
 
+#[cfg(any(windows, test))]
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Accent {
     #[default]
@@ -35,6 +36,7 @@ pub fn colors(dark: bool) -> Colors {
     COLORS.get()[dark as usize]
 }
 
+#[cfg(windows)]
 pub fn refresh_system() -> bool {
     let next = system_colors().map_or(DEFAULT, |[light, dark]| {
         [adapt(light, false), adapt(dark, true)]
@@ -42,6 +44,7 @@ pub fn refresh_system() -> bool {
     COLORS.replace(next) != next
 }
 
+#[cfg(any(windows, test))]
 pub fn resolve(mode: Accent, custom: u32, dark: bool) -> Colors {
     match mode {
         Accent::NoteXX => DEFAULT[dark as usize],
@@ -64,11 +67,7 @@ fn system_colors() -> Option<[u32; 2]> {
     ])
 }
 
-#[cfg(not(windows))]
-fn system_colors() -> Option<[u32; 2]> {
-    None
-}
-
+#[cfg(any(windows, test))]
 fn blend(from: u32, to: u32, percent: u32) -> u32 {
     [0, 8, 16].into_iter().fold(0, |rgb, shift| {
         let a = (from >> shift) & 255;
@@ -77,6 +76,7 @@ fn blend(from: u32, to: u32, percent: u32) -> u32 {
     })
 }
 
+#[cfg(any(windows, test))]
 fn luminance(rgb: u32) -> f64 {
     let linear = |shift: u32| {
         let v = ((rgb >> shift) & 255) as f64 / 255.0;
@@ -89,11 +89,13 @@ fn luminance(rgb: u32) -> f64 {
     0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
 }
 
+#[cfg(any(windows, test))]
 fn contrast(a: u32, b: u32) -> f64 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+#[cfg(any(windows, test))]
 fn adapt(input: u32, dark: bool) -> Colors {
     let (paper, ink, selected) = if dark {
         (0x202124, 0xffffff, 0x43494f)

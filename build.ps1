@@ -67,7 +67,7 @@ try {
         $arch = (($hostInfo | Where-Object { $_ -like 'host:*' }) -split ' ')[1].Split('-')[0]
         if ($arch -eq 'x86_64') { $arch = 'x64' }
         $base = "$PSScriptRoot\dist\NoteXX-$version"
-        $guide = (Get-ChildItem -LiteralPath 'docs' -File -Filter '*.md').FullName
+        $guide = (Get-ChildItem -LiteralPath 'docs' -File -Filter 'NoteXX*.md').FullName
         Compress-Archive -LiteralPath @($exe, $guide, "$PSScriptRoot\THIRD-PARTY-NOTICES.txt") -DestinationPath "$base-windows-$arch.zip" -Force
         $source = @('src', 'assets', 'docs', 'scripts', 'build.rs', 'build.ps1', 'Cargo.toml', 'Cargo.lock', 'README.md', 'THIRD-PARTY-NOTICES.txt', '.gitignore')
         Compress-Archive -LiteralPath $source -DestinationPath "$base-source.zip" -Force

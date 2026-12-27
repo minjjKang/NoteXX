@@ -1,6 +1,9 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos" {
+        return build_macos();
+    }
     println!("cargo:rerun-if-changed=assets/app.manifest");
     println!("cargo:rerun-if-changed=assets/notexx.ico");
     println!("cargo:rerun-if-changed=assets/notexx-pro.ico");
@@ -71,4 +74,58 @@ fn resource(res: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
     }
     res.extend_from_slice(data);
     res.resize(res.len().next_multiple_of(4), 0);
+}
+
+fn build_macos() {
+    println!("cargo:rerun-if-changed=src/macos");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("AppKit.o");
+    let swift = Command::new("xcrun")
+        .args(["--find", "swiftc"])
+        .output()
+        .unwrap();
+    assert!(swift.status.success(), "Install Xcode Command Line Tools");
+    let compiler = PathBuf::from(String::from_utf8(swift.stdout).unwrap().trim());
+    let libs = compiler.parent().unwrap().join("../lib/swift/macosx");
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        _ => panic!("Unsupported macOS architecture"),
+    };
+    let mut cmd = Command::new("xcrun");
+    cmd.arg("swiftc");
+    cmd.args([
+        "-parse-as-library",
+        "-emit-object",
+        "-whole-module-optimization",
+        "-module-name",
+        "NoteXX",
+        "-import-objc-header",
+        "src/macos/Bridge.h",
+        "-target",
+        &format!("{arch}-apple-macosx13.0"),
+    ]);
+    println!("cargo:rerun-if-env-changed=NOTEXX_SPARKLE_DIR");
+    if let Some(dir) = env::var_os("NOTEXX_SPARKLE_DIR") {
+        let dir = PathBuf::from(dir);
+        cmd.args(["-D", "SPARKLE", "-F"]).arg(&dir);
+        println!("cargo:rustc-link-search=framework={}", dir.display());
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
+    }
+    if env::var("PROFILE").unwrap() == "release" {
+        cmd.arg("-O");
+    } else {
+        cmd.args(["-D", "DEBUG"]);
+    }
+    for entry in std::fs::read_dir("src/macos").unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|s| s == "swift") {
+            cmd.arg(path);
+        }
+    }
+    assert!(
+        cmd.arg("-o").arg(&out).status().unwrap().success(),
+        "Swift compilation failed"
+    );
+    println!("cargo:rustc-link-search=native={}", libs.display());
+    println!("cargo:rustc-link-arg={}", out.display());
 }

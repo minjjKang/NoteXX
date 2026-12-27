@@ -11,14 +11,7 @@ pub enum Mode {
     Pro,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum View {
-    #[default]
-    Write,
-    Styled,
-    Split,
-    Preview,
-}
+pub use crate::notebook::View;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Search {

@@ -206,10 +206,25 @@ impl Writer {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(serde::Serialize)]
+pub struct MacImage {
+    uri: String,
+    file: String,
+    width: Option<u32>,
+    offset: Option<usize>,
+    alt: String,
+}
+
 pub struct Rendered {
+    #[cfg(target_os = "macos")]
+    pub images: Vec<MacImage>,
+    #[cfg(windows)]
     pub has_table: bool,
+    #[cfg(windows)]
     pub images: Vec<(crate::images::Link, usize, crate::images::Picture)>,
     pub rtf: String,
+    #[cfg(any(windows, test))]
     pub starts: Vec<i32>,
     pub tasks: Vec<(usize, i32, bool)>,
 }
@@ -302,6 +317,9 @@ pub fn render_with_font(
     let mut tasks = Vec::new();
     let (mut byte_task, mut cp_task) = (0, 0);
     let mut images = Vec::new();
+    #[cfg(target_os = "macos")]
+    let (mut last_image, mut utf16_image) = (0, 0);
+    #[cfg(windows)]
     let mut budget = crate::images::BUDGET;
     while let Some((event, range)) = events.next() {
         w.offset = range.start;
@@ -355,6 +373,46 @@ pub fn render_with_font(
                     }
                     w.cell += 1;
                 }
+                #[cfg(target_os = "macos")]
+                Tag::Image { ref dest_url, .. } if crate::image_link::parse(dest_url).is_some() => {
+                    let (file, width) = crate::image_link::parse(dest_url).unwrap();
+                    // Keep the offset of this occurrence, including when the same PNG is reused.
+                    let offset = input[range.clone()]
+                        .rfind("](")
+                        .map(|i| range.start + i + 2)
+                        .filter(|&i| {
+                            i >= last_image && input[i..range.end].starts_with(dest_url.as_ref())
+                        })
+                        .map(|i| {
+                            utf16_image += input[last_image..i].encode_utf16().count();
+                            last_image = i;
+                            utf16_image
+                        });
+                    let mut alt = String::new();
+                    let mut depth = 1;
+                    for (event, _) in events.by_ref() {
+                        match event {
+                            Event::Start(Tag::Image { .. }) => depth += 1,
+                            Event::End(TagEnd::Image) => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            Event::Text(s) | Event::Code(s) => alt.push_str(&s),
+                            _ => (),
+                        }
+                    }
+                    w.text(&format!("\u{e000}{}\u{e001}", images.len()));
+                    images.push(MacImage {
+                        uri: dest_url.to_string(),
+                        file: file.to_owned(),
+                        width,
+                        offset,
+                        alt,
+                    });
+                }
+                #[cfg(windows)]
                 Tag::Image { ref dest_url, .. } if dest_url.starts_with("notexx-image:") => {
                     w.marker();
                     if let Some(pic) = crate::images::picture(dest_url, width_twips, &mut budget) {
@@ -460,7 +518,9 @@ pub fn render_with_font(
     w.out.push('}');
     // CommonMark byte offsets and Rich Edit UTF-16 character positions differ.
     // Convert the sorted block boundaries in one pass.
+    #[cfg(any(windows, test))]
     let (mut byte, mut cp) = (0, 0);
+    #[cfg(any(windows, test))]
     let starts = w
         .starts
         .into_iter()
@@ -474,14 +534,18 @@ pub fn render_with_font(
     Rendered {
         rtf: w.out,
         tasks,
+        #[cfg(any(windows, test))]
         starts,
         images,
+        #[cfg(windows)]
         has_table: w.table_columns != 0,
     }
 }
 
+#[cfg(any(windows, test))]
 #[derive(Default)]
 pub struct ScrollMap(Vec<(i32, i32)>);
+#[cfg(any(windows, test))]
 impl ScrollMap {
     pub fn build(source_len: i32, starts: Vec<i32>, preview: &[u16]) -> Self {
         let breaks = preview
@@ -518,6 +582,24 @@ impl ScrollMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn image_links_preserve_each_utf16_offset_and_skip_code() {
+        let uri = "notexx-image:0123456789abcdef0123456789abcdef.png";
+        let source = format!("한글💡 ![첫]({uri})\n`![코드]({uri})` ![둘]({uri}#width=156)");
+        let rendered = render(&source, false, 4200);
+        assert_eq!(rendered.images.len(), 2);
+        for (link, at) in rendered
+            .images
+            .iter()
+            .zip([source.find(uri).unwrap(), source.rfind(uri).unwrap()])
+        {
+            assert_eq!(link.offset, Some(source[..at].encode_utf16().count()));
+        }
+        assert_eq!(rendered.images[1].width, Some(156));
+        assert_eq!(rendered.images[1].alt, "둘");
+    }
+
     #[test]
     fn maps_paragraph_boundaries_in_utf16() {
         let source = "# 🌱\r\r가나다\r\r- [ ] item";

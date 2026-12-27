@@ -1,14 +1,14 @@
 //! Disk format and lossless conversions. Internally Rich Edit uses one CR per paragraph.
+#[cfg(windows)]
+use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr::null};
 use std::{
-    ffi::OsStr,
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Write},
-    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
-    ptr::null,
     sync::atomic::{AtomicU32, Ordering},
     time::SystemTime,
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     Globalization::{
         MultiByteToWideChar, WideCharToMultiByte, MB_ERR_INVALID_CHARS, WC_NO_BEST_FIT_CHARS,
@@ -16,16 +16,22 @@ use windows_sys::Win32::{
     Storage::FileSystem::{MoveFileExW, ReplaceFileW, MOVEFILE_WRITE_THROUGH},
 };
 
+#[cfg(target_os = "macos")]
+use crate::macos::encode_korean;
+
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 
+#[cfg(windows)]
 pub fn wide_os(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain([0]).collect()
 }
+#[cfg(windows)]
 pub fn wide(s: &str) -> Vec<u16> {
     wide_os(OsStr::new(s))
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[cfg_attr(target_os = "macos", derive(serde::Serialize, serde::Deserialize))]
 pub enum Encoding {
     #[default]
     Utf8,
@@ -91,21 +97,26 @@ impl Encoding {
                 let error = || {
                     invalid("읽을 수 없는 인코딩입니다. UTF-8, UTF-16(BOM), CP949를 지원합니다.")
                 };
-                let mut buf = vec![0u16; data.len()];
-                let len = unsafe {
-                    MultiByteToWideChar(
-                        949,
-                        MB_ERR_INVALID_CHARS,
-                        data.as_ptr(),
-                        data.len() as i32,
-                        buf.as_mut_ptr(),
-                        buf.len() as i32,
-                    )
+                #[cfg(target_os = "macos")]
+                let result = crate::macos::decode_korean(data).ok_or_else(error)?;
+                #[cfg(windows)]
+                let result = {
+                    let mut buf = vec![0u16; data.len()];
+                    let len = unsafe {
+                        MultiByteToWideChar(
+                            949,
+                            MB_ERR_INVALID_CHARS,
+                            data.as_ptr(),
+                            data.len() as i32,
+                            buf.as_mut_ptr(),
+                            buf.len() as i32,
+                        )
+                    };
+                    if len <= 0 {
+                        return Err(error());
+                    }
+                    String::from_utf16(&buf[..len as usize]).map_err(|_| error())?
                 };
-                if len <= 0 {
-                    return Err(error());
-                }
-                let result = String::from_utf16(&buf[..len as usize]).map_err(|_| error())?;
                 if encode_korean(&result)? != data {
                     return Err(error());
                 }
@@ -146,6 +157,7 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+#[cfg(windows)]
 fn encode_korean(text: &str) -> io::Result<Vec<u8>> {
     if text.is_empty() {
         return Ok(Vec::new());
@@ -175,6 +187,7 @@ fn encode_korean(text: &str) -> io::Result<Vec<u8>> {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[cfg_attr(target_os = "macos", derive(serde::Serialize, serde::Deserialize))]
 pub enum Eol {
     #[default]
     Windows,
@@ -201,6 +214,7 @@ impl Eol {
 }
 
 #[derive(Default, Debug)]
+#[cfg_attr(target_os = "macos", derive(serde::Serialize, serde::Deserialize))]
 pub struct Format {
     pub encoding: Encoding,
     pub eol: Eol,
@@ -280,6 +294,7 @@ impl Format {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(target_os = "macos", derive(serde::Serialize, serde::Deserialize))]
 pub struct Stamp {
     pub(crate) modified: SystemTime,
     pub(crate) length: u64,
@@ -321,6 +336,7 @@ pub fn load(path: &Path) -> io::Result<(Format, String, Stamp)> {
     Ok((format, text, stamp))
 }
 
+#[cfg(windows)]
 pub fn is_markdown(path: &Path) -> bool {
     matches!(
         path.extension()
@@ -361,6 +377,10 @@ pub fn store(path: &Path, bytes: &[u8], expected: Option<Stamp>) -> io::Result<(
         }
     };
     let result = (|| {
+        #[cfg(target_os = "macos")]
+        if expected.is_some() {
+            f.set_permissions(fs::metadata(path)?.permissions())?;
+        }
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -369,17 +389,26 @@ pub fn store(path: &Path, bytes: &[u8], expected: Option<Stamp>) -> io::Result<(
                 "저장 중 원본 파일이 변경되었습니다. 다시 확인해 주세요.",
             ));
         }
-        let target = wide_os(path.as_os_str());
-        let source = wide_os(temp.as_os_str());
-        let ok = unsafe {
-            if expected.is_some() {
-                ReplaceFileW(target.as_ptr(), source.as_ptr(), null(), 0, null(), null())
-            } else {
-                MoveFileExW(source.as_ptr(), target.as_ptr(), MOVEFILE_WRITE_THROUGH)
+        #[cfg(target_os = "macos")]
+        if expected.is_some() {
+            fs::rename(&temp, path)?;
+        } else {
+            crate::macos::rename_exclusive(&temp, path)?;
+        }
+        #[cfg(windows)]
+        {
+            let target = wide_os(path.as_os_str());
+            let source = wide_os(temp.as_os_str());
+            let ok = unsafe {
+                if expected.is_some() {
+                    ReplaceFileW(target.as_ptr(), source.as_ptr(), null(), 0, null(), null())
+                } else {
+                    MoveFileExW(source.as_ptr(), target.as_ptr(), MOVEFILE_WRITE_THROUGH)
+                }
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
             }
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
         }
         Ok(())
     })();

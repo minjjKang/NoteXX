@@ -1,5 +1,7 @@
 //! Fonts are resolved locally. Enumerate families only when the picker opens.
+#[cfg(windows)]
 use std::ptr::null_mut;
+#[cfg(windows)]
 use windows_sys::Win32::Graphics::Gdi::*;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -12,6 +14,7 @@ pub enum Style {
 }
 impl Style {
     pub const ALL: [Self; 4] = [Self::Regular, Self::Bold, Self::Italic, Self::BoldItalic];
+    #[cfg(windows)]
     pub fn name(self) -> &'static str {
         match self {
             Self::Regular => "보통",
@@ -77,6 +80,7 @@ impl Font {
     pub fn heading_half_points(self, level: u8) -> i32 {
         (self.size as i32 * 2 * (18 - level as i32) + 5) / 10
     }
+    #[cfg(windows)]
     pub fn sample(self, dpi: i32) -> HFONT {
         let spec = LOGFONTW {
             lfFaceName: self.face,
@@ -91,6 +95,7 @@ impl Font {
     }
 }
 
+#[cfg(windows)]
 pub fn installed() -> Vec<String> {
     unsafe extern "system" fn collect(
         entry: *const LOGFONTW,
@@ -149,7 +154,7 @@ pub fn installed() -> Vec<String> {
     names
 }
 
-#[cfg(test)]
+#[cfg(all(windows, test))]
 mod tests {
     use super::*;
 

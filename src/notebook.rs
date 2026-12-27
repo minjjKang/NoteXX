@@ -1,22 +1,44 @@
 //! The directory tree is the catalogue. The last selection, pane widths and view live in
 //! pro.json. Names read from that file are matched against enumerated entries,
 //! never used to construct a path for I/O.
-use crate::{
-    command::View,
-    document::{self, wide_os, Format, Stamp},
-};
+#[cfg(windows)]
+use crate::document::wide_os;
+use crate::document::{self, Format, Stamp};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
-    os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
-    ptr::null,
 };
+#[cfg(windows)]
+use std::{os::windows::fs::MetadataExt, ptr::null};
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{FILETIME, SYSTEMTIME},
     Storage::FileSystem::{MoveFileExW, FILE_ATTRIBUTE_REPARSE_POINT, MOVEFILE_WRITE_THROUGH},
     System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
 };
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum View {
+    #[default]
+    Write,
+    Styled,
+    Split,
+    Preview,
+}
+
+#[cfg(target_os = "macos")]
+fn modified(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64)
+}
+
+#[cfg(windows)]
+fn modified(meta: &fs::Metadata) -> u64 {
+    meta.last_write_time()
+}
 
 #[derive(Serialize, Deserialize)]
 struct Bookmark {
@@ -74,9 +96,10 @@ impl Note {
         }
     }
 
+    #[cfg(windows)]
     pub fn created(path: &Path, text: &str) -> io::Result<Self> {
         let file = path.file_name().unwrap().to_string_lossy().into_owned();
-        let modified = fs::metadata(path)?.last_write_time();
+        let modified = modified(&fs::metadata(path)?);
         Ok(Self::from_file(file, modified, |_| temporary_title(text)))
     }
 
@@ -90,6 +113,7 @@ impl Note {
     pub fn stem(&self) -> &str {
         Path::new(&self.file).file_stem().unwrap().to_str().unwrap()
     }
+    #[cfg(windows)]
     pub fn date(&self) -> String {
         let time = FILETIME {
             dwLowDateTime: self.modified as u32,
@@ -113,11 +137,11 @@ impl Note {
 
 impl Book {
     pub fn display_path(&self) -> String {
-        self.name.replace('\\', " › ")
+        self.name.replace(std::path::MAIN_SEPARATOR, " › ")
     }
 
     pub fn leaf(&self) -> &str {
-        self.name.rsplit('\\').next().unwrap()
+        self.name.rsplit(std::path::MAIN_SEPARATOR).next().unwrap()
     }
 }
 
@@ -170,7 +194,14 @@ fn checked_name(input: &str) -> io::Result<&str> {
 }
 
 fn ordinary(meta: &fs::Metadata) -> bool {
-    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    #[cfg(windows)]
+    {
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    }
+    #[cfg(target_os = "macos")]
+    {
+        !meta.is_symlink()
+    }
 }
 
 fn check_dir(path: &Path) -> io::Result<()> {
@@ -203,7 +234,7 @@ fn entries(folder: &Path) -> io::Result<Vec<(String, u64, bool)>> {
         if checked_name(&name).ok() != Some(name.as_str()) {
             continue;
         }
-        items.push((name, meta.last_write_time(), meta.is_dir()));
+        items.push((name, modified(&meta), meta.is_dir()));
     }
     Ok(items)
 }
@@ -229,6 +260,7 @@ fn checked_title(name: &str) -> io::Result<&str> {
     Ok(name)
 }
 
+#[cfg(windows)]
 pub fn export_name(text: &str) -> PathBuf {
     let title = temporary_title(text);
     PathBuf::from(format!(
@@ -241,11 +273,16 @@ fn move_without_replacing(source: &Path, target: PathBuf) -> io::Result<PathBuf>
     if source == target {
         return Ok(target);
     }
-    // std::fs::rename replaces an existing destination on Windows.
-    let from = wide_os(source.as_os_str());
-    let to = wide_os(target.as_os_str());
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-        return Err(io::Error::last_os_error());
+    #[cfg(target_os = "macos")]
+    crate::macos::rename_exclusive(source, &target)?;
+    #[cfg(windows)]
+    {
+        // std::fs::rename replaces an existing destination on Windows.
+        let from = wide_os(source.as_os_str());
+        let to = wide_os(target.as_os_str());
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
     Ok(target)
 }
@@ -288,7 +325,7 @@ impl Library {
             let mut notes = Vec::new();
             for (file, modified, dir) in entries(&root.join(&name))? {
                 if dir {
-                    children.push(format!("{name}\\{file}"));
+                    children.push(format!("{name}{}{file}", std::path::MAIN_SEPARATOR));
                     continue;
                 }
                 let path = Path::new(&file);
@@ -449,7 +486,7 @@ impl Library {
                     n.title = title;
                 }
             }
-            n.modified = metadata.last_write_time();
+            n.modified = modified(metadata);
             if let Some(body) = n.body.take() {
                 self.cached_bytes -= body.len();
             }
@@ -462,6 +499,7 @@ impl Library {
         fs::create_dir(&path)?;
         Ok(path)
     }
+    #[cfg(any(windows, test))]
     pub fn suggested_book(&self) -> io::Result<String> {
         let path = unique_path(&self.root(), "새 노트북", "")?;
         Ok(path.file_name().unwrap().to_string_lossy().into_owned())
@@ -475,6 +513,7 @@ impl Library {
         fs::create_dir(&path)?;
         Ok(path)
     }
+    #[cfg(windows)]
     pub fn suggested_child(&self) -> io::Result<String> {
         let path = unique_path(&self.folder(), "새 노트북", "")?;
         Ok(path.file_name().unwrap().to_string_lossy().into_owned())
@@ -483,6 +522,7 @@ impl Library {
         self.create_note(&Self::draft_name(), "", false)
     }
     // Only switch after the editor for the new file has been created successfully.
+    #[cfg(windows)]
     pub fn select_created(&mut self, book: usize, note: Note) {
         let notes = &mut self.books[book].notes;
         // An externally deleted note may still be listed under the same name.
@@ -703,7 +743,7 @@ pub(crate) mod tests {
         assert!(lib
             .trash_note()
             .unwrap()
-            .ends_with(r"기본 노트북\하위\참고\요약.md"));
+            .ends_with("기본 노트북/하위/참고/요약.md"));
     }
 
     #[test]

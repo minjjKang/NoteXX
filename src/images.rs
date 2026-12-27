@@ -112,15 +112,7 @@ pub const GAP: i32 = 90; // twips
 
 // The optional fragment belongs to one occurrence, never to the filename.
 fn resolve(uri: &str) -> Option<(PathBuf, Option<u32>)> {
-    let name = uri.strip_prefix("notexx-image:")?;
-    let (name, width) = match name.split_once("#width=") {
-        Some((name, n)) => (name, Some(n.parse::<u32>().ok()?.clamp(1, 16384))),
-        None => (name, None),
-    };
-    let id = name.strip_suffix(".png")?;
-    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
+    let (name, width) = crate::image_link::parse(uri)?;
     Some((folder().ok()?.join(name), width))
 }
 
