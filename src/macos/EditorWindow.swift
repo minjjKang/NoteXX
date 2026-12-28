@@ -55,6 +55,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
     var loading = false
     var dirty = false {
         didSet {
+            updateDraftTabTitle()
             window?.isDocumentEdited = dirty
             status.stringValue = dirty ? "수정됨" : (path == nil ? "" : "저장됨")
         }
@@ -78,6 +79,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
         window.tabbingMode = pro ? .disallowed : .automatic
         window.tabbingIdentifier = pro ? "Pro" : "Light"
         window.title = pro ? "NoteXX Pro" : "제목 없음 — NoteXX Light"
+        updateDraftTabTitle()
         window.minSize = NSSize(width: pro ? 800 : 560, height: 420)
         window.center()
         if !App.testing { window.setFrameAutosaveName(pro ? "NoteXX Pro" : "NoteXX Light") }
@@ -125,6 +127,15 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
         dirty = false
         updateMode()
         updatePosition()
+    }
+
+    private func updateDraftTabTitle() {
+        guard !pro, path == nil, let window, let text = source.textStorage?.mutableString else { return }
+        var end = 0
+        text.getLineStart(nil, end: nil, contentsEnd: &end, for: NSRange(location: 0, length: 0))
+        let firstLine = text.substring(to: end).trimmingCharacters(in: .whitespaces)
+        let title = firstLine.isEmpty ? "제목 없음" : firstLine
+        if window.tab.title != title { window.tab.title = title }
     }
 
     func setFileTitle() {
