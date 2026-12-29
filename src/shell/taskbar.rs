@@ -96,6 +96,21 @@ mod tests {
     use windows_sys::Win32::UI::WindowsAndMessaging::WM_GETICON;
 
     #[test]
+    fn upgrades_keep_the_application_component_and_taskbar_ids() {
+        let installer = include_str!("../../scripts/NoteXX.wxs");
+        assert!(installer.contains(r#"Schedule="afterInstallExecute""#));
+        assert!(installer.contains(
+            r#"<Component Id="Application" Guid="7A80BEFA-050C-4882-997C-305EC3D51F5C""#
+        ));
+        for mode in [Mode::Light, Mode::Pro] {
+            assert!(installer.contains(&format!(
+                r#"Key="System.AppUserModel.ID" Value="{}""#,
+                app_id(mode)
+            )));
+        }
+    }
+
+    #[test]
     fn embedded_icons_match_every_start_menu_resolution() {
         use windows_sys::Win32::{
             System::LibraryLoader::{

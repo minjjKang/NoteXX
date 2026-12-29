@@ -2,7 +2,8 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="NoteXX" Language="1033" Version="$(var.Version)" Manufacturer="minjjKang" UpgradeCode="4FACCC90-A351-4AA2-AED6-39AA68746A1F">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" Platform="x64"/>
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of NoteXX is installed." Schedule="afterInstallInitialize"/>
+    <!-- Keep the shared Application component installed so Explorer never loses the shortcut targets. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of NoteXX is installed." Schedule="afterInstallExecute"/>
     <MediaTemplate EmbedCab="yes"/>
     <Icon Id="Light.ico" SourceFile="assets\notexx.ico"/>
     <Icon Id="Pro.ico" SourceFile="assets\notexx-pro.ico"/>
