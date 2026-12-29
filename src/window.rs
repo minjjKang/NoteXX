@@ -1075,14 +1075,14 @@ impl Window {
             return;
         }
         if self.view() != View::Preview {
-            self.source().zoom(zoom);
+            self.frame.zoom_editor(self.source(), zoom);
         }
         if self.view() == View::Styled && self.preview_width_twips.get().is_some() {
             self.frame.preview_later();
         }
         if matches!(self.view(), View::Split | View::Preview) && !self.frame.preview.get().is_null()
         {
-            Edit(self.frame.preview.get()).zoom(zoom);
+            self.frame.zoom_editor(Edit(self.frame.preview.get()), zoom);
             // Table tab stops and image sizes depend on the available width in twips.
             if self.preview_width_twips.get().is_some() {
                 self.frame.preview_later();
