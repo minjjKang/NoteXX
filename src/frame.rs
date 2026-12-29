@@ -780,8 +780,6 @@ impl Frame {
         if self.live_resize.replace(active) == active {
             return;
         }
-        // Keep native painting buffered during the handoff to and from
-        // the resize cover. The regular caret belongs to the native editor.
         let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
         if active {
             let focus = GetFocus();
@@ -790,10 +788,17 @@ impl Frame {
             }
             KillTimer(self.hwnd, RESIZE_TIMER);
             SendMessageW(self.tips, TTM_ACTIVATE, 0, 0);
-            SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style | WS_EX_COMPOSITED) as i32);
+            // The cover already buffers the full frame. WS_EX_COMPOSITED
+            // can clip it to the old window bounds during growth, so only
+            // use the extra buffering for fixed-size divider drags.
+            if self.pressed.get().is_some_and(Cmd::divider) {
+                SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style | WS_EX_COMPOSITED) as i32);
+            }
         } else {
             self.hide_resize_cover();
-            SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style & !WS_EX_COMPOSITED) as i32);
+            if style & WS_EX_COMPOSITED != 0 {
+                SetWindowLongW(self.hwnd, GWL_EXSTYLE, (style & !WS_EX_COMPOSITED) as i32);
+            }
             let caret = self.hidden_caret.replace(null_mut());
             if !caret.is_null() && GetFocus() == caret {
                 ShowCaret(caret);
@@ -1754,7 +1759,7 @@ mod tests {
     }
 
     #[test]
-    fn window_edge_resize_composites_children_until_exit_but_moves_do_not() {
+    fn window_edge_resize_grows_the_cover_without_compositing_the_parent() {
         let _guard = edit::test_ui();
         let (_data, mut window) = crate::window::tests::test_pro();
         window.set_view(View::Split).unwrap();
@@ -1795,7 +1800,7 @@ mod tests {
                     GetWindow(frame.resize_cover, GW_HWNDNEXT),
                     sidebar.book_name
                 );
-                assert_eq!(style(), initial | WS_EX_COMPOSITED);
+                assert_eq!(style() & WS_EX_COMPOSITED, 0);
                 assert_eq!(frame.layout.borrow().area.w, bounds.right - bounds.left);
             }
             SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
