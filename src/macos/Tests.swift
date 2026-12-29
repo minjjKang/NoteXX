@@ -104,6 +104,7 @@
                 try expect(editors.count == 1 && !NSApp.isActive)
                 let first = try require(editors.first)
                 try expect(first.window is LightWindow)
+                try expect(first.window?.title == "NoteXX")
                 try expect(first.window?.tab.title == "제목 없음")
                 first.source.insertText("가", replacementRange: NSRange(location: 0, length: 0))
                 try expect(first.dirty && first.window?.tab.title == "가")
@@ -133,6 +134,7 @@
                 let draft = "복원할 초안 💡\n본문"
                 second.source.insertText(draft, replacementRange: NSRange(location: 0, length: 0))
                 try expect(second.window?.tab.title == "복원할 초안 💡")
+                try expect(second.window?.title == "NoteXX")
                 second.source.setSelectedRange(NSRange(location: 2, length: 3))
                 let third = light()
                 let other = tmp.appendingPathComponent("보관.txt")

@@ -78,7 +78,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
         window.isReleasedWhenClosed = false
         window.tabbingMode = pro ? .disallowed : .automatic
         window.tabbingIdentifier = pro ? "Pro" : "Light"
-        window.title = pro ? "NoteXX Pro" : "제목 없음 — NoteXX Light"
+        window.title = pro ? "NoteXX Pro" : "NoteXX"
         updateDraftTabTitle()
         window.minSize = NSSize(width: pro ? 800 : 560, height: 420)
         window.center()
