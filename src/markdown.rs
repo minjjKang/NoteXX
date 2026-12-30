@@ -108,6 +108,21 @@ impl Mark {
     }
 }
 
+// Keep each marker one UTF-16 unit wide so Rich Edit can map clicks to source.
+#[cfg(windows)]
+const TASK_FACE: &str = "Segoe Fluent Icons";
+#[cfg(not(windows))]
+const TASK_FACE: &str = "Segoe UI Symbol";
+
+pub fn task_marker(done: bool) -> char {
+    match (cfg!(windows), done) {
+        (true, false) => '\u{e739}',
+        (true, true) => '\u{e73d}',
+        (false, false) => '☐',
+        (false, true) => '☑',
+    }
+}
+
 fn escape(out: &mut String, text: &str) {
     for ch in text.encode_utf16() {
         match ch {
@@ -257,7 +272,9 @@ pub fn render_with_font(
     } else {
         out.push_str("Arial");
     }
-    out.push_str(r";}{\f1\fnil\fcharset0 Segoe UI Symbol;}}{\colortbl;");
+    out.push_str(r";}{\f1\fnil\fcharset0 ");
+    out.push_str(TASK_FACE);
+    out.push_str(r";}}{\colortbl;");
     let mut base = format!(r"\f0\fs{}", font.size as i32 * 2);
     if font.style.bold() {
         base.push_str(r"\b");
@@ -502,7 +519,7 @@ pub fn render_with_font(
                     r"\ql\li{label}\fi-{indent}\tx{label}{{\f1\fs{size}\cf{color}\b0\i0 "
                 )
                 .unwrap();
-                escape(&mut w.out, if done { "☑" } else { "☐" });
+                escape(&mut w.out, task_marker(done).encode_utf8(&mut [0; 4]));
                 w.out.push_str(r"}\tab ");
             }
             _ => (),
@@ -649,6 +666,9 @@ mod tests {
         assert!(rtf.is_ascii());
         for part in [
             r"\fs44",
+            #[cfg(windows)]
+            r"\u-6339?",
+            #[cfg(not(windows))]
             r"\u9745?",
             r"{\b bold}",
             r"{\strike strike}",
