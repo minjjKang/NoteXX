@@ -14,7 +14,7 @@ use windows_sys::Win32::{
     Foundation::HWND, Graphics::Gdi::*, UI::Input::KeyboardAndMouse::GetFocus,
 };
 
-const fn rgb(value: u32) -> u32 {
+pub(crate) const fn rgb(value: u32) -> u32 {
     value.swap_bytes() >> 8
 }
 #[derive(Clone, Copy)]
@@ -93,6 +93,7 @@ pub struct Fonts {
     pub small: HFONT,
     pub title: HFONT,
     mark: HFONT,
+    emoji: HFONT,
     pub icon: HFONT,
     tiny: HFONT,
     caption: HFONT,
@@ -129,6 +130,7 @@ impl Fonts {
             small: ui(12, 400),
             title: ui(24, 600),
             mark: ui(16, 600),
+            emoji: create("Segoe UI Emoji", 17, 400, false, false),
             icon: icon(16),
             tiny: icon(10),
             caption: icon(12),
@@ -147,6 +149,7 @@ impl Drop for Fonts {
             self.small,
             self.title,
             self.mark,
+            self.emoji,
             self.icon,
             self.tiny,
             self.caption,

@@ -1,5 +1,6 @@
 //! Painting shared by the notebook sidebar and its compact selectors.
 use super::*;
+use crate::notebook::BookIcon;
 use crate::{command::LibraryCmd as Lib, layout::NotebookView};
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_SELECTED};
 
@@ -45,9 +46,15 @@ pub fn draw_row(item: &DRAWITEMSTRUCT, ui: &PaintState<'_>, book: bool) {
     let f = ui.fonts;
     if book {
         let area = row.book_area(bounds, ui.layout.scale);
-        canvas.icon(
+        if item.itemID > 0 && row.style.divider {
+            canvas.rect(
+                Rect::new(area.x + p(6), bounds.y, area.w - p(12), p(1)),
+                c.dim,
+            );
+        }
+        canvas.book_icon(
             Rect::new(area.x + p(6), area.y, p(25), area.h),
-            "\u{e82d}",
+            &row.style.icon,
             if selected || target { ink } else { c.dim },
         );
         let count_width = p(11 + 7 * row.detail.len() as i32);
@@ -97,6 +104,26 @@ pub fn draw_row(item: &DRAWITEMSTRUCT, ui: &PaintState<'_>, book: bool) {
 }
 
 impl Canvas<'_> {
+    fn book_icon(&self, r: Rect, icon: &BookIcon, ink: u32) {
+        match icon {
+            BookIcon::Default => self.icon(r, "\u{e82d}", ink),
+            BookIcon::Emoji(s) => self.text(r, s, self.ui.fonts.emoji, ink, DT_CENTER),
+            BookIcon::Color(color) => {
+                let radius = self.px(7);
+                self.round(
+                    Rect::new(
+                        r.x + r.w / 2 - radius,
+                        r.mid_y() - radius,
+                        radius * 2,
+                        radius * 2,
+                    ),
+                    7,
+                    rgb(*color),
+                );
+            }
+        }
+    }
+
     pub(super) fn pro_title(&self) {
         let ui = self.ui;
         let (l, f, c, p) = (ui.layout, ui.fonts, self.colors, |n| self.px(n));
@@ -329,7 +356,16 @@ impl Canvas<'_> {
                         bg
                     },
                 );
-                self.icon(Rect::new(r.x + p(4), r.y, p(28), r.h), glyph, c.accent);
+                let icon = Rect::new(r.x + p(4), r.y, p(28), r.h);
+                if let Some(book) = view
+                    .books
+                    .get(view.selected)
+                    .filter(|_| cmd == Cmd::Show(Menu::Books))
+                {
+                    self.book_icon(icon, &book.style.icon, c.accent);
+                } else {
+                    self.icon(icon, glyph, c.accent);
+                }
                 self.text(
                     Rect::new(r.x + p(35), r.y, r.w - p(58), r.h),
                     label,

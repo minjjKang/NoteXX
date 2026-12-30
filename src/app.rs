@@ -1124,6 +1124,11 @@ impl App {
                         f.focus_body();
                         return true;
                     }
+                    VK_UP | VK_DOWN if shift && msg.hwnd == s.books => {
+                        return send(Cmd::Library(Lib::MoveBook {
+                            down: key == VK_DOWN,
+                        }));
+                    }
                     VK_F2 if msg.hwnd == s.books => return send(Cmd::Library(Lib::RenameBook)),
                     VK_F2 => return send(Cmd::Library(Lib::RenameNote)),
                     VK_F5 => return send(Cmd::Library(Lib::Refresh)),

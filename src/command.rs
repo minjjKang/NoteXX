@@ -34,6 +34,7 @@ pub enum Menu {
     Encoding,
     Eol,
     Books,
+    BookIcon,
     Notes,
     Book,
     Note,
@@ -46,6 +47,10 @@ pub enum LibraryCmd {
     NewChild,
     NewNote,
     RenameBook,
+    MoveBook { down: bool },
+    ToggleBookDivider,
+    BookColor(Option<u32>),
+    BookEmoji,
     RenameNote,
     RemoveBook,
     TrashNote,
@@ -244,6 +249,7 @@ impl Cmd {
                 | Menu::Books
                 | Menu::Notes
                 | Menu::Book
+                | Menu::BookIcon
                 | Menu::Note
                 | Menu::Move,
             ) => mode == Mode::Pro,

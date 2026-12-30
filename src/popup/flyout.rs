@@ -363,13 +363,21 @@ impl Surface<'_> {
                     DT_CENTER,
                 );
             } else {
-                text(
-                    Rect::new(r.x + p(6), r.y, p(26), r.h),
-                    icon,
-                    f.icon,
-                    tint,
-                    DT_CENTER,
-                );
+                if let Cmd::Library(crate::command::LibraryCmd::BookColor(Some(color))) = cmd {
+                    let dot = Rect::new(r.x + p(12), r.mid_y() - p(7), p(14), p(14));
+                    fill(dot, crate::paint::rgb(color), 7);
+                    if entry.checked {
+                        fill(dot.inset(p(4), p(4)), c.paper, 3);
+                    }
+                } else {
+                    text(
+                        Rect::new(r.x + p(6), r.y, p(26), r.h),
+                        icon,
+                        f.icon,
+                        tint,
+                        DT_CENTER,
+                    );
+                }
                 let key_space = if entry.key.is_empty() {
                     0
                 } else {

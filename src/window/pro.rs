@@ -6,7 +6,7 @@ use crate::{
     document::wide_os,
     event,
     layout::Row,
-    notebook::{temporary_title, Note, Position},
+    notebook::{temporary_title, BookIcon, Note, Position},
 };
 use std::ptr::null;
 use windows_sys::{core::w, Win32::UI::Shell::ShellExecuteW};
@@ -107,6 +107,7 @@ impl Window {
                         .iter()
                         .enumerate()
                         .map(|(index, book)| Row {
+                            style: book.style.clone(),
                             book: index,
                             name: book.name.clone(),
                             detail: book.notes.len().to_string(),
@@ -126,6 +127,7 @@ impl Window {
                                 note.date()
                             };
                             Row {
+                                style: Default::default(),
                                 book: pos.book,
                                 name: note.title.clone(),
                                 detail,
@@ -157,7 +159,8 @@ impl Window {
         if let Some(lib) = &self.library {
             let navigation = self.frame.screen.borrow().pro.as_ref().unwrap().navigation;
             if lib.remember(self.view(), navigation).is_err() {
-                self.frame.notice("마지막 노트 위치를 기록하지 못했습니다.");
+                self.frame
+                    .notice("노트북 설정과 마지막 노트 위치를 저장하지 못했습니다.");
             }
         }
     }
@@ -690,6 +693,55 @@ impl Window {
                     }
                 }
             }
+            Lib::MoveBook { down } => {
+                if self.library.as_mut().unwrap().move_book(down) {
+                    self.sync_library(true, true);
+                    self.frame.invalidate();
+                    self.remember_note();
+                }
+            }
+            Lib::ToggleBookDivider | Lib::BookColor(_) | Lib::BookEmoji => {
+                let mut style = lib.book().style.clone();
+                match action {
+                    Lib::ToggleBookDivider => style.divider = !style.divider,
+                    Lib::BookColor(color) => {
+                        style.icon = color.map_or(BookIcon::Default, BookIcon::Color)
+                    }
+                    Lib::BookEmoji => {
+                        use unicode_segmentation::UnicodeSegmentation;
+                        let mut value = match &style.icon {
+                            BookIcon::Emoji(s) => s.clone(),
+                            _ => "📚".into(),
+                        };
+                        loop {
+                            let Some(input) = dialog::prompt(
+                                owner,
+                                "노트북 아이콘",
+                                "이모지 또는 기호 한 개 입력 (Win + .)",
+                                &value,
+                            )?
+                            else {
+                                return Ok(());
+                            };
+                            let symbol = input.trim();
+                            if symbol.graphemes(true).count() == 1
+                                && !symbol.chars().any(char::is_control)
+                            {
+                                style.icon = BookIcon::Emoji(symbol.to_owned());
+                                break;
+                            }
+                            dialog::error(owner, "이모지 또는 기호를 한 개만 입력해 주세요.");
+                            value = input;
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                let lib = self.library.as_mut().unwrap();
+                lib.books[lib.selected.book].style = style;
+                self.sync_library(true, false);
+                self.frame.invalidate();
+                self.remember_note();
+            }
             Lib::RenameBook => {
                 self.frame.sidebar.as_ref().unwrap().begin_rename(
                     &self.frame,
@@ -803,8 +855,8 @@ impl Window {
         if !self.flush_note(true)? {
             return Ok(());
         }
-        let lib = self.library.as_ref().unwrap();
         self.check_current_note()?;
+        let lib = self.library.as_mut().unwrap();
         let bar = self.frame.sidebar.as_ref().unwrap();
         if !bar.renaming(lib.selected.book) {
             return Ok(());
@@ -1395,6 +1447,36 @@ mod tests {
         assert_eq!(w.source().text().unwrap(), "정상 내용");
         assert_eq!(editor_path(&w), other.join("정상.md"));
         assert_eq!(fs::read(broken).unwrap(), b"bad\0file\0");
+    }
+
+    #[test]
+    fn arranging_books_preserves_the_live_editor_and_saves_customizations() {
+        let _guard = test_ui();
+        let (data, mut w) = test_pro();
+        let current = editor_path(&w);
+        w.library.as_ref().unwrap().create_book("A").unwrap();
+        w.reload_notes(&current, Reload::Refresh).unwrap();
+        let editor = w.source();
+        editor.replace("작성 중");
+        w.content_changed(editor.0);
+        w.library_command(Lib::MoveBook { down: false }).unwrap();
+        assert_eq!(w.library.as_ref().unwrap().selected.book, 0);
+        w.library_command(Lib::MoveBook { down: true }).unwrap();
+        w.library_command(Lib::ToggleBookDivider).unwrap();
+        w.library_command(Lib::BookColor(Some(0x3885ef))).unwrap();
+        assert_eq!(w.source().text().unwrap(), "작성 중");
+        assert_eq!(editor_path(&w), current);
+        let (lib, _) = Library::open(&data.0).unwrap();
+        assert_eq!(lib.current(), current);
+        assert!(lib.book().style.divider);
+        assert_eq!(lib.book().style.icon, BookIcon::Color(0x3885ef));
+        w.library_command(Lib::ToggleBookDivider).unwrap();
+        w.library_command(Lib::BookColor(None)).unwrap();
+        let (lib, _) = Library::open(&data.0).unwrap();
+        assert!(!lib.book().style.divider);
+        assert_eq!(lib.book().style.icon, BookIcon::Default);
+        w.edit_command(Cmd::Undo).unwrap();
+        assert_eq!(editor.text().unwrap(), "");
     }
 
     #[test]

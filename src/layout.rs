@@ -84,6 +84,7 @@ pub enum TabTarget {
 
 #[derive(Clone)]
 pub struct Row {
+    pub style: crate::notebook::BookStyle,
     pub book: usize,
     pub name: String,
     pub detail: String,

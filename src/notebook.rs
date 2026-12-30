@@ -7,6 +7,7 @@ use crate::document::{self, Format, Stamp};
 use crate::navigation::Navigation;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -45,6 +46,8 @@ fn modified(meta: &fs::Metadata) -> u64 {
 struct Bookmark {
     selected: PathBuf,
     view: View,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    styles: BTreeMap<String, BookStyle>,
     #[serde(flatten)]
     navigation: Navigation,
 }
@@ -146,7 +149,24 @@ impl Book {
     }
 }
 
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BookIcon {
+    #[default]
+    Default,
+    Color(u32),
+    Emoji(String),
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BookStyle {
+    rank: Option<usize>,
+    pub divider: bool,
+    pub icon: BookIcon,
+}
+
 pub struct Book {
+    pub style: BookStyle,
     pub name: String,
     pub notes: Vec<Note>,
 }
@@ -295,15 +315,16 @@ impl Library {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(Bookmark {
                 selected: PathBuf::new(),
+                styles: BTreeMap::new(),
                 view: View::Split,
                 navigation: Navigation::default(),
             });
-        let mut lib = Self::scan(data, &bookmark.selected)?;
+        let mut lib = Self::scan(data, &bookmark.selected, bookmark.styles)?;
         lib.navigation = bookmark.navigation;
         Ok((lib, bookmark.view))
     }
 
-    fn scan(data: &Path, selected: &Path) -> io::Result<Self> {
+    fn scan(data: &Path, selected: &Path, styles: BTreeMap<String, BookStyle>) -> io::Result<Self> {
         let root = data.join("Notebooks");
         ensure_dir(&root)?;
         let mut dirs: Vec<_> = entries(&root)?
@@ -316,7 +337,15 @@ impl Library {
             fs::create_dir(root.join(default))?;
             dirs.push(default.to_owned());
         }
-        dirs.sort_by_cached_key(|name| std::cmp::Reverse(name.to_lowercase()));
+        // The stack pops each sibling group in display order. New folders
+        // follow manually ranked siblings, in the usual alphabetical order.
+        let sort = |names: &mut Vec<String>| {
+            names.sort_by_cached_key(|name| {
+                let rank = styles.get(name).and_then(|s| s.rank).unwrap_or(usize::MAX);
+                std::cmp::Reverse((rank, name.to_lowercase()))
+            });
+        };
+        sort(&mut dirs);
         let mut books = Vec::new();
         let mut active = 0;
         let mut current = 0;
@@ -341,7 +370,7 @@ impl Library {
                     }));
                 }
             }
-            children.sort_by_cached_key(|name| std::cmp::Reverse(name.to_lowercase()));
+            sort(&mut children);
             dirs.extend(children);
             notes.sort_by(|a, b| {
                 b.modified
@@ -355,7 +384,8 @@ impl Library {
                     .position(|n| selected.file_name() == Some(n.file.as_ref()))
                     .unwrap_or(0);
             }
-            books.push(Book { name, notes });
+            let style = styles.get(&name).cloned().unwrap_or_default();
+            books.push(Book { name, notes, style });
         }
         let note = (!books[active].notes.is_empty()).then_some(current);
         let mut library = Self {
@@ -371,6 +401,63 @@ impl Library {
         Ok(library)
     }
 
+    fn styles(&self) -> BTreeMap<String, BookStyle> {
+        self.books
+            .iter()
+            .filter(|b| b.style != BookStyle::default())
+            .map(|b| (b.name.clone(), b.style.clone()))
+            .collect()
+    }
+
+    #[cfg(windows)]
+    pub fn move_book(&mut self, down: bool) -> bool {
+        let from = self.selected.book;
+        let parent = Path::new(&self.book().name).parent();
+        let siblings: Vec<_> = self
+            .books
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| (Path::new(&b.name).parent() == parent).then_some(i))
+            .collect();
+        let Some(pair) = siblings.windows(2).find(|pair| {
+            if down {
+                pair[0] == from
+            } else {
+                pair[1] == from
+            }
+        }) else {
+            return false;
+        };
+        let (start, middle) = (pair[0], pair[1]);
+        let end = middle
+            + self.books[middle..]
+                .iter()
+                .take_while(|b| Path::new(&b.name).starts_with(&self.books[middle].name))
+                .count();
+
+        // Swap whole subtrees and translate every live note index with them.
+        self.books[start..end].rotate_left(middle - start);
+        let translate = |i| {
+            if (start..middle).contains(&i) {
+                i + (end - middle)
+            } else if (middle..end).contains(&i) {
+                i - (middle - start)
+            } else {
+                i
+            }
+        };
+        self.selected.book = translate(from);
+        for pos in &mut self.visible {
+            pos.book = translate(pos.book);
+        }
+        self.visible.sort_by_key(|pos| pos.book);
+        for i in siblings {
+            let new = translate(i);
+            self.books[new].style.rank = Some(new);
+        }
+        true
+    }
+
     pub fn root(&self) -> PathBuf {
         self.data.join("Notebooks")
     }
@@ -378,6 +465,7 @@ impl Library {
         let mut lib = Self::scan(
             &self.data,
             target.strip_prefix(self.root()).unwrap_or(target),
+            self.styles(),
         )?;
         lib.navigation = self.navigation;
         Ok(lib)
@@ -386,6 +474,7 @@ impl Library {
         let path = self.data.join("pro.json");
         let bookmark = Bookmark {
             selected: self.relative(self.selected),
+            styles: self.styles(),
             navigation,
             view,
         };
@@ -547,10 +636,23 @@ impl Library {
             .as_nanos() as u64;
         format!("{DRAFT}{ticks:016x}")
     }
-    pub fn rename_book(&self, name: &str) -> io::Result<PathBuf> {
+    pub fn rename_book(&mut self, name: &str) -> io::Result<PathBuf> {
         let old = self.validate(self.selected)?;
         let folder = self.folder();
         let new = move_without_replacing(&folder, folder.with_file_name(checked_name(name)?))?;
+        let root = self.root();
+        let before = folder.strip_prefix(&root).unwrap();
+        let after = new.strip_prefix(&root).unwrap();
+        for book in &mut self.books[self.selected.book..] {
+            let Ok(rest) = Path::new(&book.name).strip_prefix(before) else {
+                break;
+            };
+            let mut path = after.to_owned();
+            if !rest.as_os_str().is_empty() {
+                path.push(rest);
+            }
+            book.name = path.to_string_lossy().into_owned();
+        }
         Ok(new.join(old.strip_prefix(&folder).unwrap()))
     }
     pub fn remove_book(&self) -> io::Result<()> {
@@ -693,7 +795,7 @@ pub(crate) mod tests {
         let moved = lib.move_note(target, "시안").unwrap();
         assert!(!one.exists());
         assert_eq!(moved, two.join("시안.md"));
-        let lib = lib.reload(&moved).unwrap();
+        let mut lib = lib.reload(&moved).unwrap();
         let renamed = lib.rename_book("새 프로젝트").unwrap();
         assert!(!two.exists());
         let lib = lib.reload(&renamed).unwrap();
@@ -822,6 +924,52 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(copy).unwrap(), "사본");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn manual_order_keeps_subtrees_search_and_styles_across_renames() {
+        let data = Scratch::new();
+        let root = data.0.join("Notebooks");
+        for name in ["A", "A/x", "A/y", "B", "B/z"] {
+            let path = root.join(name);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("hit.md"), name).unwrap();
+        }
+        let (mut lib, view) = Library::open(&data.0).unwrap();
+        let current = lib.current();
+        lib.filter("hit");
+        assert!(!lib.move_book(false));
+        assert!(lib.move_book(true));
+        assert!(!lib.move_book(true));
+        assert_eq!(lib.current(), current);
+        assert_eq!(
+            lib.visible
+                .iter()
+                .map(|p| lib.books[p.book].leaf())
+                .collect::<Vec<_>>(),
+            ["B", "z", "A", "x", "y"]
+        );
+        assert_eq!(lib.visible[2], lib.selected);
+        lib.books[2].style.divider = true;
+        lib.books[4].style.icon = BookIcon::Emoji("👩‍💻".into());
+        lib.selected = lib.visible[4];
+        assert!(lib.move_book(false));
+        assert!(!lib.move_book(false));
+        assert_eq!(lib.current(), root.join("A/y/hit.md"));
+        lib.selected = lib.visible[2];
+        let renamed = lib.rename_book("AA").unwrap();
+        lib.create_book("0").unwrap();
+        let lib = lib.reload(&renamed).unwrap();
+        lib.remember(view, lib.navigation).unwrap();
+        let (lib, _) = Library::open(&data.0).unwrap();
+        assert_eq!(lib.current(), renamed);
+        assert_eq!(
+            lib.books.iter().map(Book::leaf).collect::<Vec<_>>(),
+            ["B", "z", "AA", "y", "x", "0"]
+        );
+        assert!(lib.book().style.divider);
+        assert_eq!(lib.books[3].style.icon, BookIcon::Emoji("👩‍💻".into()));
+    }
+
     #[test]
     fn invalid_names_and_stale_preferences_cannot_escape_the_notebook_root() {
         let data = Scratch::new();
@@ -831,6 +979,7 @@ pub(crate) mod tests {
             data.0.join("pro.json"),
             serde_json::to_vec(&Bookmark {
                 selected: outside.clone(),
+                styles: BTreeMap::new(),
                 view: View::Preview,
                 navigation: Navigation::default(),
             })

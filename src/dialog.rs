@@ -447,11 +447,14 @@ pub fn menu(
                 );
             }
         }
-        Menu::Books | Menu::Notes | Menu::Book | Menu::Note | Menu::Move => {
+        Menu::Books | Menu::Notes | Menu::Book | Menu::BookIcon | Menu::Note | Menu::Move => {
             let pro = d.pro.as_ref()?;
             match kind {
                 Menu::Books | Menu::Move => {
                     for (i, book) in pro.books.iter().enumerate() {
+                        if i > 0 && book.style.divider {
+                            m.sep();
+                        }
                         let move_to = kind == Menu::Move;
                         let dest = if move_to {
                             Lib::MoveTo(i)
@@ -497,10 +500,70 @@ pub fn menu(
                     );
                     m.item("새 노트\tCtrl+N", Cmd::Library(Lib::NewNote));
                 }
+                Menu::BookIcon => {
+                    use crate::notebook::BookIcon;
+                    let icon = &pro.books.get(pro.selected)?.style.icon;
+                    m.check(
+                        "기본 아이콘",
+                        Cmd::Library(Lib::BookColor(None)),
+                        *icon == BookIcon::Default,
+                    );
+                    m.check(
+                        "이모지 또는 기호...",
+                        Cmd::Library(Lib::BookEmoji),
+                        matches!(icon, BookIcon::Emoji(_)),
+                    );
+                    m.sep();
+                    for (label, color) in [
+                        ("빨강", 0xe04c55),
+                        ("주황", 0xe57b26),
+                        ("노랑", 0xd5a000),
+                        ("초록", 0x2ba061),
+                        ("청록", 0x0da6ac),
+                        ("파랑", 0x3885ef),
+                        ("보라", 0x915de5),
+                        ("분홍", 0xe25596),
+                    ] {
+                        m.check(
+                            label,
+                            Cmd::Library(Lib::BookColor(Some(color))),
+                            *icon == BookIcon::Color(color),
+                        );
+                    }
+                }
                 Menu::Book => {
                     m.item("새 노트북...\tCtrl+Shift+N", Cmd::Library(Lib::NewBook));
                     m.item("하위 노트북 추가...", Cmd::Library(Lib::NewChild));
                     m.item("노트북 이름 변경\tF2", Cmd::Library(Lib::RenameBook));
+                    m.sep();
+                    let current = pro.books.get(pro.selected)?;
+                    let sibling = |row: &crate::layout::Row| {
+                        std::path::Path::new(&row.name).parent()
+                            == std::path::Path::new(&current.name).parent()
+                    };
+                    m.option(
+                        "위로 이동\tShift+↑",
+                        Cmd::Library(Lib::MoveBook { down: false }),
+                        false,
+                        pro.books[..pro.selected].iter().any(sibling),
+                    );
+                    m.option(
+                        "아래로 이동\tShift+↓",
+                        Cmd::Library(Lib::MoveBook { down: true }),
+                        false,
+                        pro.books[pro.selected + 1..].iter().any(sibling),
+                    );
+                    m.option(
+                        if current.style.divider {
+                            "위 구분선 제거"
+                        } else {
+                            "위에 구분선 추가"
+                        },
+                        Cmd::Library(Lib::ToggleBookDivider),
+                        false,
+                        pro.selected > 0 || current.style.divider,
+                    );
+                    m.item("노트북 아이콘...", Cmd::Show(Menu::BookIcon));
                     m.sep();
                     m.item("폴더 열기", Cmd::Library(Lib::OpenFolder));
                     m.item("휴지통 폴더 열기", Cmd::Library(Lib::OpenTrash));

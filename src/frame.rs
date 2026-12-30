@@ -883,6 +883,9 @@ impl Frame {
             .button(cmd)
             .or_else(|| match cmd {
                 Cmd::Show(Menu::Move | Menu::Note) => Some(layout.panes.title_field),
+                Cmd::Show(Menu::BookIcon) => layout
+                    .button(Cmd::Show(Menu::Book))
+                    .or_else(|| layout.button(Cmd::Show(Menu::Books))),
                 Cmd::Show(Menu::Book) => layout.button(Cmd::Show(Menu::Books)),
                 Cmd::Show(Menu::Books) => layout.button(Cmd::Show(Menu::Book)),
                 Cmd::Show(Menu::Notes) => Some(layout.panes.filter),
