@@ -1225,6 +1225,18 @@ impl App {
                 w.field_tab();
                 true
             }
+            VK_RETURN
+                if pro
+                    && !ctrl
+                    && !alt
+                    && !shift
+                    && msg.hwnd == w.source().0
+                    && w.has_document()
+                    && w.view() != View::Preview
+                    && f.columns.borrow().count() == 0 =>
+            {
+                w.source().list_enter()
+            }
             VK_TAB
                 if !ctrl
                     && !alt
@@ -1251,7 +1263,7 @@ mod tests {
     use crate::{notebook::tests::Scratch, window::tests::init_ui};
 
     #[test]
-    fn tab_and_shift_tab_indent_multiline_selections_in_both_editors() {
+    fn enter_and_tab_follow_editor_mode() {
         let _guard = edit::test_ui();
         let (data, pro) = crate::window::tests::test_pro();
         let resident = Resident::acquire(&Launch::default()).unwrap().unwrap();
@@ -1260,7 +1272,7 @@ mod tests {
         let pro = app.push(pro);
         for i in [light, pro] {
             let ed = app.windows[i].source();
-            let tab = |shift: bool| unsafe {
+            let press = |key: u16, shift: bool| unsafe {
                 let mut saved = [0u8; 256];
                 assert_ne!(GetKeyboardState(saved.as_mut_ptr()), 0);
                 let mut keys = [0u8; 256];
@@ -1269,12 +1281,33 @@ mod tests {
                 let handled = app.accelerator(&MSG {
                     hwnd: ed.0,
                     message: WM_KEYDOWN,
-                    wParam: VK_TAB as usize,
+                    wParam: key as usize,
                     ..Default::default()
                 });
                 assert_ne!(SetKeyboardState(saved.as_ptr()), 0);
                 handled
             };
+            ed.set_source("- [x] 한글💡").unwrap();
+            ed.select(ed.len(), ed.len());
+            assert!(!press(VK_RETURN, true));
+            assert_eq!(press(VK_RETURN, false), i == pro);
+            if i == pro {
+                assert_eq!(ed.text().unwrap(), "- [x] 한글💡\r- [ ] ");
+                assert!(press(VK_RETURN, false));
+                assert_eq!(ed.text().unwrap(), "- [x] 한글💡\r");
+                ed.command(windows_sys::Win32::UI::Controls::EM_UNDO);
+                assert_eq!(ed.text().unwrap(), "- [x] 한글💡\r- [ ] ");
+                ed.set_source("8. 앞뒤").unwrap();
+                ed.select(4, 4);
+                assert!(press(VK_RETURN, false));
+                assert_eq!(ed.text().unwrap(), "8. 앞\r9. 뒤");
+                ed.select(0, 2);
+                assert!(!press(VK_RETURN, false));
+                ed.set_source("~~~\r- 예시").unwrap();
+                ed.select(ed.len(), ed.len());
+                assert!(!press(VK_RETURN, false));
+            }
+            let tab = |shift| press(VK_TAB, shift);
             let source = "가💡\r\r  나";
             let indented = if i == pro {
                 "    가💡\r    \r      나"
