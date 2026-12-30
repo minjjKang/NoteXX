@@ -1047,7 +1047,7 @@ impl Canvas<'_> {
                     Menu::Encoding => d.encoding,
                     Menu::Eol => d.eol,
                     _ => {
-                        zoom = format!("{}%", d.settings.zoom);
+                        zoom = format!("{}%", d.current_view().zoom);
                         &zoom
                     }
                 };

@@ -339,7 +339,7 @@ impl Window {
             unsafe { DestroyWindow(host) };
             return Err(e);
         }
-        edit.zoom(cfg.zoom);
+        edit.zoom(view.zoom);
         edit.listen();
         let untitled = "제목 없음".to_owned();
         let baseline = Baseline::new(&format, source, edit.len());
@@ -389,7 +389,8 @@ impl Window {
         self.index.borrow_mut().invalidate();
         let tab = &self.tabs[self.active];
         self.frame.set_editor(tab.edit, tab.host);
-        tab.edit.zoom(self.frame.screen.borrow().settings.zoom);
+        tab.edit
+            .zoom(self.frame.screen.borrow().current_view().zoom);
         let faces: Vec<_> = self.tabs.iter().map(Tab::face).collect();
         self.frame.screen.borrow_mut().panel = keep_panel;
         if !keep_panel {
@@ -775,7 +776,7 @@ impl Window {
             let d = self.frame.screen.borrow();
             let c = Palette::for_display(&d);
             preview.palette(d.dark, c.paper, c.ink, None);
-            preview.zoom(d.settings.zoom);
+            preview.zoom(d.current_view().zoom);
             self.frame.set_preview(preview);
         }
         Ok(())
@@ -858,7 +859,7 @@ impl Window {
         } else {
             layout.preview.w
         };
-        let zoom = self.frame.screen.borrow().settings.zoom;
+        let zoom = self.frame.screen.borrow().current_view().zoom;
         (self.frame.scale.get().dip(width) - 65).max(100) * 1500 / zoom
     }
     pub fn resized(&self) -> io::Result<()> {
@@ -892,7 +893,7 @@ impl Window {
         let twips = self.preview_width();
         let d = self.frame.screen.borrow();
         let dark = d.dark;
-        let zoom = d.settings.zoom;
+        let zoom = d.current_view().zoom;
         let font = d.current_view().font;
         let colors = d
             .applied_accent
@@ -1070,7 +1071,12 @@ impl Window {
     }
 
     pub fn quick_zoom(&self, zoom: i32) {
-        self.frame.screen.borrow_mut().settings.zoom = zoom;
+        let mode = self.mode();
+        self.frame
+            .screen
+            .borrow_mut()
+            .settings
+            .update_view(Some(mode), |v| v.zoom = zoom);
         if self.panel() {
             return;
         }
@@ -1094,7 +1100,6 @@ impl Window {
     pub fn preferences(&self, cfg: Settings, dark: bool) -> io::Result<()> {
         self.remember_positions();
         let mut d = self.frame.screen.borrow_mut();
-        let old_zoom = d.settings.zoom;
         let hide_changed = d.settings.hide_markdown != cfg.hide_markdown;
         let old = d.current_view();
         let view = cfg.view(d.mode());
@@ -1114,8 +1119,8 @@ impl Window {
             if view.wrap != old.wrap {
                 tab.edit.wrap(view.wrap);
             }
-            if cfg.zoom != old_zoom {
-                tab.edit.zoom(cfg.zoom);
+            if view.zoom != old.zoom {
+                tab.edit.zoom(view.zoom);
             }
         }
         if !self.frame.preview.get().is_null() {
@@ -1123,8 +1128,8 @@ impl Window {
             if theme_changed {
                 preview.palette(dark, palette.paper, palette.ink, None);
             }
-            if cfg.zoom != old_zoom {
-                preview.zoom(cfg.zoom);
+            if view.zoom != old.zoom {
+                preview.zoom(view.zoom);
             }
         }
         if theme_changed || accent_changed {
@@ -1134,7 +1139,7 @@ impl Window {
         if theme_changed
             || accent_changed
             || old.font != view.font
-            || old_zoom != cfg.zoom
+            || old.zoom != view.zoom
             || (hide_changed && self.view() == View::Styled)
         {
             self.render(false)?;
@@ -2267,8 +2272,8 @@ pub(crate) mod tests {
         w.content_changed(second.0);
         w.preferences(
             Settings {
-                zoom: 125,
                 light: crate::settings::ViewSettings {
+                    zoom: 125,
                     wrap: false,
                     ..config.light
                 },

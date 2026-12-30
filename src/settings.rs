@@ -50,6 +50,7 @@ pub struct ViewSettings {
     pub custom_color: u32,
     pub font: Font,
     pub wrap: bool,
+    pub zoom: i32,
 }
 
 impl Default for ViewSettings {
@@ -60,6 +61,7 @@ impl Default for ViewSettings {
             custom_color: 0x006f7b,
             font: Font::default(),
             wrap: true,
+            zoom: 100,
         }
     }
 }
@@ -104,13 +106,14 @@ impl ViewSettings {
                     .copied()
                     .unwrap_or_default()
             }
+            "zoom" => self.zoom = value.parse::<i32>().unwrap_or(100).clamp(50, 300),
             "wrap" => self.wrap = value.parse().unwrap_or(true),
             _ => (),
         }
     }
     fn serialize(self, prefix: &str) -> String {
         format!(
-            "{prefix}theme={}\n{prefix}accent={}\n{prefix}custom_color={:06X}\n{prefix}font={}\n{prefix}size={}\n{prefix}style={}\n{prefix}wrap={}\n",
+            "{prefix}theme={}\n{prefix}accent={}\n{prefix}custom_color={:06X}\n{prefix}font={}\n{prefix}size={}\n{prefix}style={}\n{prefix}wrap={}\n{prefix}zoom={}\n",
             self.theme.name(),
             match self.accent {
                 Accent::System => "system",
@@ -122,6 +125,7 @@ impl ViewSettings {
             self.font.size,
             self.font.style as u8,
             self.wrap,
+            self.zoom,
         )
     }
 }
@@ -133,7 +137,6 @@ pub struct Settings {
     pub background: bool,
     pub automatic: bool,
     pub hide_markdown: bool,
-    pub zoom: i32,
     pub width: i32,
     pub height: i32,
     pub pro_width: i32,
@@ -148,7 +151,6 @@ impl Default for Settings {
             background: true,
             automatic: true,
             hide_markdown: false,
-            zoom: 100,
             width: 1040,
             height: 710,
             pro_width: 1280,
@@ -201,7 +203,6 @@ impl Settings {
                 "automatic" => cfg.automatic = value.parse().unwrap_or(true),
                 "hide_markdown" => cfg.hide_markdown = value == "true",
                 "background" => cfg.background = value.parse().unwrap_or(true),
-                "zoom" => cfg.zoom = number(100, 50, 300),
                 "width" => cfg.width = number(cfg.width, 500, 8192),
                 "height" => cfg.height = number(cfg.height, 320, 8192),
                 "pro_width" => cfg.pro_width = number(cfg.pro_width, 500, 8192),
@@ -220,9 +221,9 @@ impl Settings {
     }
     fn serialize(self) -> String {
         format!(
-            "{}{}automatic={}\nbackground={}\nhide_markdown={}\nzoom={}\nwidth={}\nheight={}\npro_width={}\npro_height={}\n",
+            "{}{}automatic={}\nbackground={}\nhide_markdown={}\nwidth={}\nheight={}\npro_width={}\npro_height={}\n",
             self.light.serialize(""), self.pro.serialize("pro_"),
-            self.automatic, self.background, self.hide_markdown, self.zoom,
+            self.automatic, self.background, self.hide_markdown,
             self.width,
             self.height,
             self.pro_width,
@@ -295,10 +296,19 @@ mod tests {
         }
     }
     #[test]
+    fn legacy_zoom_is_shared_until_each_mode_saves_its_own_value() {
+        let mut cfg = Settings::parse("zoom=125\n");
+        assert_eq!((cfg.light.zoom, cfg.pro.zoom), (125, 125));
+        cfg.pro.zoom = 160;
+        assert_eq!(Settings::parse(&cfg.serialize()), cfg);
+        assert_eq!(Settings::parse("pro_zoom=350\nzoom=80").pro.zoom, 300);
+    }
+
+    #[test]
     fn safe_defaults_and_limits() {
         let config =
             Settings::parse("background=false\ntheme=dark\nzoom=-30\nwidth=aas\nheight=24000\n");
-        assert_eq!(config.zoom, 50);
+        assert_eq!(config.light.zoom, 50);
         assert_eq!(config.height, 8192);
         assert_eq!(config.width, Settings::default().width);
         assert!(!config.background);

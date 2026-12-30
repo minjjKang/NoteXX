@@ -84,7 +84,7 @@ impl Frame {
                     let pt = coords(lp);
                     let mut drag = self.image_drag.take()?;
                     let scale = self.scale.get();
-                    let zoom = self.screen.borrow().settings.zoom;
+                    let zoom = self.screen.borrow().current_view().zoom;
                     let r = drag.bounds;
                     let dx = pt.x - drag.start.x;
                     let dy = pt.y - drag.start.y;
@@ -132,7 +132,12 @@ impl Frame {
             WM_PRINTCLIENT if wp != 0 => {
                 let result = DefSubclassProc(ed.0, msg, wp, lp);
                 if let Ok(d) = self.screen.try_borrow() {
-                    self.draw_pictures(&pics, wp as HDC, d.settings.zoom, Palette::for_display(&d));
+                    self.draw_pictures(
+                        &pics,
+                        wp as HDC,
+                        d.current_view().zoom,
+                        Palette::for_display(&d),
+                    );
                 }
                 return Some(result);
             }
@@ -148,7 +153,7 @@ impl Frame {
             ScreenToClient(ed.0, &mut pt);
         }
         let scale = self.scale.get();
-        let zoom = self.screen.try_borrow().ok()?.settings.zoom;
+        let zoom = self.screen.try_borrow().ok()?.current_view().zoom;
         let mut hit = None;
         pics.visit(scale, zoom, |link, r, _, band| {
             if !band.hit(pt.x, pt.y) {

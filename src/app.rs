@@ -505,17 +505,18 @@ impl App {
                 self.update_dirty(mode);
             }
             Event::Command(cmd @ (Cmd::Zoom(_) | Cmd::ZoomTo(_))) => {
+                let zoom = self.prefs.view(mode).zoom;
                 let next = match cmd {
-                    Cmd::Zoom(delta) => self.prefs.zoom + delta,
+                    Cmd::Zoom(delta) => zoom + delta,
                     Cmd::ZoomTo(n) => n,
                     _ => unreachable!(),
                 }
                 .clamp(50, 300);
-                if next != self.prefs.zoom {
-                    self.prefs.zoom = next;
+                if next != zoom {
+                    self.prefs.update_view(Some(mode), |v| v.zoom = next);
                     self.windows[i].quick_zoom(next);
                     for (j, w) in self.windows.iter().enumerate() {
-                        if i != j {
+                        if i != j && w.mode() == mode {
                             w.quick_zoom(next);
                         }
                     }
@@ -1519,6 +1520,33 @@ mod tests {
         let display = app.windows[other].frame.screen.borrow();
         assert_eq!(display.tabs[2].name, "마지막 수정");
         assert!(display.tabs[2].dirty);
+    }
+
+    #[test]
+    fn zoom_changes_only_windows_in_the_requesting_mode() {
+        let _guard = edit::test_ui();
+        init_ui();
+        let data = Scratch::new();
+        let resident = Resident::acquire(&Launch::default()).unwrap().unwrap();
+        let mut app = App::new(resident, Settings::default(), data.0.join("session.dat"));
+        let first = app.new_window().unwrap();
+        let other = app.new_window().unwrap();
+        let pro = app.pro_window().unwrap();
+        let light_hwnd = app.windows[first].hwnd();
+        let pro_hwnd = app.windows[pro].hwnd();
+        app.process(light_hwnd, Event::Command(Cmd::Zoom(20)))
+            .unwrap();
+        app.process(pro_hwnd, Event::Command(Cmd::Zoom(-10)))
+            .unwrap();
+        let current = |w: &Window| w.frame.screen.borrow().current_view().zoom;
+        assert_eq!(current(&app.windows[first]), 120);
+        assert_eq!(current(&app.windows[other]), 120);
+        assert_eq!(current(&app.windows[pro]), 90);
+        app.process(light_hwnd, Event::Command(Cmd::ZoomTo(100)))
+            .unwrap();
+        assert_eq!(current(&app.windows[other]), 100);
+        assert_eq!(current(&app.windows[pro]), 90);
+        assert_eq!((app.prefs.light.zoom, app.prefs.pro.zoom), (100, 90));
     }
 
     #[test]

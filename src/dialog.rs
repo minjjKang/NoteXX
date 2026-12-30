@@ -533,7 +533,7 @@ pub fn menu(
                 m.check(
                     &format!("{percent}%"),
                     Cmd::ZoomTo(percent),
-                    percent == d.settings.zoom,
+                    percent == d.current_view().zoom,
                 );
             }
         }
