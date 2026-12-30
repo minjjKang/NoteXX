@@ -138,7 +138,7 @@ pub struct Frame {
     pub note_save: crate::event::SaveThrottle,
     pub preview: Cell<HWND>,
     pub wheel: Cell<i32>,
-    zoom_paint: [Cell<HWND>; 2],
+    pending_paint: [Cell<HWND>; 2],
     overlay: HWND,
     pub query: HWND,
     pub replacement: HWND,
@@ -304,7 +304,7 @@ impl Frame {
                 note_save: Default::default(),
                 preview: Cell::new(null_mut()),
                 wheel: Cell::new(0),
-                zoom_paint: Default::default(),
+                pending_paint: Default::default(),
                 columns: RefCell::default(),
                 pictures: RefCell::default(),
                 image_drag: RefCell::default(),
@@ -450,7 +450,7 @@ impl Frame {
         // Keep the previous frame visible until the next WM_PAINT. Multiple
         // wheel events can share that paint, independently in each pane.
         let preview = ed.0 == self.preview.get();
-        self.zoom_paint[preview as usize].set(ed.0);
+        self.pending_paint[preview as usize].set(ed.0);
         ed.zoom(percent);
         unsafe {
             InvalidateRect(ed.0, null(), 0);
@@ -566,6 +566,12 @@ impl Frame {
         let previous = self.editor.replace(editor.0);
         let old_host = self.editor_host.replace(host);
         if previous != editor.0 {
+            // A Pro note replaces the source HWND and reuses the preview.
+            // Buffer their first paint before reflow exposes the new note.
+            if self.sidebar.is_some() {
+                self.pending_paint[0].set(editor.0);
+                self.pending_paint[1].set(self.preview.get());
+            }
             self.cancel_image_drag();
             self.pictures.replace(Default::default());
             self.columns.borrow_mut().clear(Edit(previous));
@@ -1180,7 +1186,7 @@ unsafe extern "system" fn editor_proc(
             let column_paint = msg == WM_PAINT
                 && id == 1
                 && frame.columns.try_borrow().is_ok_and(|c| c.count() > 0);
-            let pending = &frame.zoom_paint[usize::from(id == 2)];
+            let pending = &frame.pending_paint[usize::from(id == 2)];
             if pending.get() == hwnd {
                 if msg == WM_ERASEBKGND {
                     return 1;
@@ -1776,6 +1782,68 @@ mod tests {
     }
 
     #[test]
+    fn buffered_notes_clear_rows_removed_by_a_list_reset() {
+        let _guard = edit::test_ui();
+        let (_data, window) = crate::window::tests::test_pro();
+        let frame = &window.frame;
+        let notes = frame.sidebar.as_ref().unwrap().notes;
+        unsafe {
+            show_offscreen(frame);
+            let mut r = RECT::default();
+            GetClientRect(notes, &mut r);
+            let dest = GetDC(notes);
+            let dc = CreateCompatibleDC(dest);
+            let bitmap = CreateCompatibleBitmap(dest, r.right, r.bottom);
+            let old = SelectObject(dc, bitmap);
+            let x = frame.scale.get().px(16);
+            let y = frame.scale.get().px(31);
+            sidebar::paint_notes(notes, frame.hwnd, dc, r);
+            let selected = GetPixel(dc, x, y);
+            SendMessageW(notes, LB_RESETCONTENT, 0, 0);
+            sidebar::paint_notes(notes, frame.hwnd, dc, r);
+            let empty = GetPixel(dc, x, y);
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            ReleaseDC(notes, dest);
+            let colors = Palette::for_display(&frame.screen.borrow());
+            assert_eq!(selected, colors.soft);
+            assert_eq!(empty, colors.paper);
+        }
+    }
+
+    #[test]
+    fn switching_notes_buffers_both_panes() {
+        use crate::command::LibraryCmd;
+        let _guard = edit::test_ui();
+        let (_data, mut window) = crate::window::tests::test_pro();
+        window.copy_into_book("다른 노트", "본문").unwrap();
+        window.set_view(View::Split).unwrap();
+        let notes = window.frame.sidebar.as_ref().unwrap().notes;
+        unsafe {
+            show_offscreen(&window.frame);
+            UpdateWindow(notes);
+            let selected = SendMessageW(notes, LB_GETCURSEL, 0, 0) as usize;
+            assert!(window
+                .select_library_item(LibraryCmd::Note(1 - selected))
+                .unwrap());
+            let frame = &window.frame;
+            for (hwnd, pending) in [frame.editor.get(), frame.preview.get()]
+                .into_iter()
+                .zip(&frame.pending_paint)
+            {
+                assert_eq!(pending.get(), hwnd);
+                UpdateWindow(hwnd);
+                assert!(pending.get().is_null());
+            }
+            assert_eq!(
+                SendMessageW(notes, LB_GETCURSEL, 0, 0) as usize,
+                1 - selected
+            );
+        }
+    }
+
+    #[test]
     fn wheel_zoom_buffers_both_panes_until_the_next_paint() {
         let _guard = edit::test_ui();
         let (_data, mut window) = crate::window::tests::test_pro();
@@ -1792,7 +1860,7 @@ mod tests {
             for zoom in [110, 120, 110, 100] {
                 window.quick_zoom(zoom);
             }
-            for (hwnd, pending) in panes.into_iter().zip(&frame.zoom_paint) {
+            for (hwnd, pending) in panes.into_iter().zip(&frame.pending_paint) {
                 assert_eq!(pending.get(), hwnd);
                 assert_ne!(GetUpdateRect(hwnd, null_mut(), 0), 0);
                 UpdateWindow(hwnd);

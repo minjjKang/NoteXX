@@ -304,6 +304,24 @@ unsafe extern "system" fn books_proc(
     DefSubclassProc(hwnd, msg, wp, lp)
 }
 
+// A shorter notebook also needs the area below the last row cleared.
+// Paint that background and the native owner-drawn rows in the same pass.
+pub(super) unsafe fn paint_notes(hwnd: HWND, owner: HWND, dest: HDC, r: RECT) {
+    if !dest.is_null() && r.left < r.right && r.top < r.bottom {
+        let mut dc = null_mut();
+        let buffer = BeginBufferedPaint(dest, &r, BPBF_COMPATIBLEBITMAP, null(), &mut dc);
+        if buffer == 0 {
+            dc = dest;
+        }
+        let brush = SendMessageW(owner, WM_CTLCOLORLISTBOX, dc as usize, hwnd as isize);
+        FillRect(dc, &r, brush as HBRUSH);
+        SendMessageW(hwnd, WM_PRINTCLIENT, dc as usize, PRF_CLIENT as isize);
+        if buffer != 0 {
+            EndBufferedPaint(buffer, 1);
+        }
+    }
+}
+
 // Capture on the frame before the native list can start changing selection
 // as the pointer crosses other rows. Leave keyboard and scrollbar input native.
 unsafe extern "system" fn notes_proc(
@@ -314,6 +332,16 @@ unsafe extern "system" fn notes_proc(
     id: usize,
     parent: usize,
 ) -> isize {
+    if msg == WM_ERASEBKGND {
+        return 1;
+    }
+    if msg == WM_PAINT && wp == 0 {
+        let mut ps = PAINTSTRUCT::default();
+        let dest = BeginPaint(hwnd, &mut ps);
+        paint_notes(hwnd, parent as HWND, dest, ps.rcPaint);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
     if msg == WM_LBUTTONDOWN {
         let owner = parent as HWND;
         let mut pt = coords(lp);
