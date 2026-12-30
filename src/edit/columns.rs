@@ -660,7 +660,11 @@ impl Columns {
                 u @ (9 | 13 | 32..=0xffff) => {
                     self.high_surrogate = None;
                     self.preedit.clear();
-                    self.type_text(ed, &String::from_utf16_lossy(&[u]))
+                    if u == 9 {
+                        self.type_text(ed, super::PRO_INDENT)
+                    } else {
+                        self.type_text(ed, &String::from_utf16_lossy(&[u]))
+                    }
                 }
                 _ => return None,
             },
@@ -778,6 +782,18 @@ mod tests {
         ed.send(WM_KEYDOWN, VK_ESCAPE as usize, 1);
         ed.send(WM_CHAR, 'x' as usize, 1);
         assert_eq!(ed.text().unwrap(), "\r\rx");
+    }
+
+    #[test]
+    fn tab_inserts_four_spaces_at_each_column_caret() {
+        let _guard = test_ui();
+        let (_data, w) = test_pro();
+        let ed = w.source();
+        ed.set_source("ab\rcd").unwrap();
+        ed.select(1, 1);
+        extend(ed, VK_DOWN);
+        ed.send(WM_CHAR, 9, 1);
+        assert_eq!(ed.text().unwrap(), "a    b\rc    d");
     }
 
     #[test]

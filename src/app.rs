@@ -1233,10 +1233,12 @@ impl App {
                     && w.view() != View::Preview
                     && f.columns.borrow().count() == 0 =>
             {
-                w.source().indent_selection(shift).unwrap_or_else(|error| {
-                    f.notice(error.to_string());
-                    true
-                })
+                w.source()
+                    .indent_selection(w.mode(), shift)
+                    .unwrap_or_else(|error| {
+                        f.notice(error.to_string());
+                        true
+                    })
             }
             _ => false,
         }
@@ -1274,11 +1276,26 @@ mod tests {
                 handled
             };
             let source = "가💡\r\r  나";
-            let indented = "\t가💡\r\t\r\t  나";
+            let indented = if i == pro {
+                "    가💡\r    \r      나"
+            } else {
+                "\t가💡\r\t\r\t  나"
+            };
             ed.set_source(source).unwrap();
-            assert!(!tab(false));
+            if i == pro {
+                assert!(tab(false));
+                assert_eq!(ed.text().unwrap(), "    가💡\r\r  나");
+                assert!(tab(true));
+                assert_eq!(ed.text().unwrap(), source);
+            } else {
+                assert!(!tab(false));
+            }
             ed.select(0, 3);
-            assert!(!tab(false));
+            assert_eq!(tab(false), i == pro);
+            if i == pro {
+                assert_eq!(ed.text().unwrap(), "    \r\r  나");
+                ed.set_source(source).unwrap();
+            }
             ed.select(0, -1);
             assert!(tab(false));
             assert_eq!(ed.text().unwrap(), indented);

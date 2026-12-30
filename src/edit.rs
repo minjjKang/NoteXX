@@ -5,6 +5,7 @@ pub use columns::Columns;
 mod pictures;
 mod style;
 use crate::{
+    command::Mode,
     document::{wide, MAX_BYTES},
     font::Font,
     markdown::Mark,
@@ -31,6 +32,7 @@ use windows_sys::{
     },
 };
 
+const PRO_INDENT: &str = "    ";
 const EM_EXGETSEL: u32 = 1076;
 const EM_EXLIMITTEXT: u32 = 1077;
 const EM_EXLINEFROMCHAR: u32 = 1078;
@@ -349,7 +351,7 @@ impl Edit {
             let mut start = 0;
             for (i, line) in units.split(|&ch| ch == 13).enumerate() {
                 if let Some((_, src, done)) = iter.next_if(|t| t.0 == i) {
-                    let mark = if done { '☑' } else { '☐' } as u16;
+                    let mark = crate::markdown::task_marker(done) as u16;
                     if let Some(col) = line.iter().position(|&c| c == mark) {
                         tasks.push(((start + col) as i32, src, done));
                     }
@@ -655,7 +657,7 @@ impl Edit {
         }
     }
     /// Return false to leave ordinary Tab input to Rich Edit.
-    pub fn indent_selection(self, outdent: bool) -> io::Result<bool> {
+    pub fn indent_selection(self, mode: Mode, outdent: bool) -> io::Result<bool> {
         let mut selection = self.selection();
         // Select All in rich-text mode can include the implicit final paragraph.
         let len = self.len();
@@ -665,8 +667,18 @@ impl Edit {
                 .match_range(&[13, 0], selection.start, selection.end, false, true)
                 .is_none()
         {
-            return Ok(false);
+            if mode == Mode::Light {
+                return Ok(false);
+            }
+            if !outdent {
+                self.replace(PRO_INDENT);
+                return Ok(true);
+            }
         }
+        let indent = match mode {
+            Mode::Light => "\t",
+            Mode::Pro => PRO_INDENT,
+        };
         let block = self.line_block(selection, len);
         let end = block.end.max(selection.end);
         let input = self
@@ -679,7 +691,10 @@ impl Edit {
                 let remove = if line[0] == 9 {
                     1
                 } else {
-                    line.iter().take(4).take_while(|&&u| u == 32).count()
+                    line.iter()
+                        .take(PRO_INDENT.len())
+                        .take_while(|&&u| u == 32)
+                        .count()
                 };
                 if pos == block.start {
                     selection.start = (selection.start - remove as i32).max(pos);
@@ -688,10 +703,10 @@ impl Edit {
                 output.extend_from_slice(&line[remove..]);
             } else {
                 if pos == block.start && selection.start > pos {
-                    selection.start += 1;
+                    selection.start += indent.len() as i32;
                 }
-                selection.end += 1;
-                output.push(9);
+                selection.end += indent.len() as i32;
+                output.extend(indent.encode_utf16());
                 output.extend_from_slice(line);
             }
         }
@@ -917,10 +932,10 @@ mod tests {
             ed.set_source(text).unwrap();
             ed.select(3, 9);
             assert_eq!(ed.selected().unwrap(), "💡나\r둘\r");
-            assert!(ed.indent_selection(false).unwrap());
+            assert!(ed.indent_selection(Mode::Light, false).unwrap());
             assert_eq!(ed.text().unwrap(), "위\r\t가💡나\r\t둘\r아래");
             assert_eq!(ed.selected().unwrap(), "💡나\r\t둘\r");
-            assert!(ed.indent_selection(true).unwrap());
+            assert!(ed.indent_selection(Mode::Light, true).unwrap());
             assert_eq!(ed.text().unwrap(), text);
             assert_eq!(ed.selection(), Range { start: 3, end: 9 });
         });
@@ -931,12 +946,12 @@ mod tests {
         hidden_control(false, |ed| {
             ed.set_source("  하나\r\t둘\r셋\r      넷\r").unwrap();
             ed.select(1, ed.len());
-            assert!(ed.indent_selection(true).unwrap());
+            assert!(ed.indent_selection(Mode::Light, true).unwrap());
             assert_eq!(ed.selected().unwrap(), "하나\r둘\r셋\r  넷\r");
-            assert!(ed.indent_selection(true).unwrap());
+            assert!(ed.indent_selection(Mode::Light, true).unwrap());
             assert_eq!(ed.selected().unwrap(), "하나\r둘\r셋\r넷\r");
             ed.saved();
-            assert!(ed.indent_selection(true).unwrap());
+            assert!(ed.indent_selection(Mode::Light, true).unwrap());
             assert!(!ed.modified());
             ed.command(EM_UNDO);
             assert_eq!(ed.text().unwrap(), "하나\r둘\r셋\r  넷\r");
@@ -996,12 +1011,12 @@ mod tests {
                 let mut tasks = Vec::new();
                 ed.set_preview(&doc.rtf, 0, font, &doc.tasks, &mut tasks)
                     .unwrap();
-                assert_eq!(ed.text().unwrap(), "☐\t자료\r☑\t완료");
+                assert_eq!(ed.text().unwrap(), "\u{e739}\t자료\r\u{e73d}\t완료");
                 assert_eq!(tasks.len(), 2);
                 assert_eq!(ed.point(2).x, ed.point(7).x);
                 for (pos, _, _) in tasks {
                     ed.select(pos, pos + 1);
-                    assert_eq!(ed.test_font(true).0, "Segoe UI Symbol");
+                    assert_eq!(ed.test_font(true).0, "Segoe Fluent Icons");
                     ed.select(pos + 2, pos + 3);
                     assert_eq!(ed.test_font(true).0, face);
                 }
@@ -1018,7 +1033,7 @@ mod tests {
             let text = ed.text().unwrap();
             assert!(text.starts_with("NoteXX 💡"), "{text:?}");
             assert!(text.contains("진하게"));
-            assert!(text.contains("☑"));
+            assert!(text.contains('\u{e73d}'));
             assert!(text.contains("완료"));
             assert!(!text.contains("**"));
         });
