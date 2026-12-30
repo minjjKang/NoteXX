@@ -743,6 +743,15 @@ impl App {
                 }
             }
             Cmd::Automatic => self.change_settings(i, cmd)?,
+            Cmd::FileAssociations => {
+                let selected = frame.screen.borrow().extensions;
+                if crate::associations::configure(hwnd, selected)? {
+                    for window in &self.windows {
+                        window.frame.screen.borrow_mut().extensions = selected;
+                        window.frame.invalidate();
+                    }
+                }
+            }
             Cmd::NoteXXAlias => {
                 let enable = !alias::notexx_active()?;
                 let exe = std::env::current_exe()?;

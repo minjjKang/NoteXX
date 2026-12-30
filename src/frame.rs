@@ -912,6 +912,8 @@ impl Frame {
                             | Cmd::Background
                             | Cmd::Automatic
                             | Cmd::CheckUpdate
+                            | Cmd::ToggleExtension(_)
+                            | Cmd::FileAssociations
                             | Cmd::Alias
                             | Cmd::NoteXXAlias
                             | Cmd::Back

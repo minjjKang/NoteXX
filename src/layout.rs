@@ -160,7 +160,7 @@ impl SettingsPage {
                 Cmd::Wrap,
             ],
             Self::Info => &[Cmd::CheckUpdate, Cmd::Automatic],
-            Self::Fonts => &[],
+            Self::Fonts | Self::Associations => &[],
         }
     }
 }
@@ -184,6 +184,7 @@ pub struct Display {
     pub view_target: Option<Mode>,
     pub alias: bool,
     pub notexx_alias: bool,
+    pub extensions: crate::associations::Selection,
     pub legacy_alias: bool,
     pub checking: bool,
     pub position: String,
@@ -715,6 +716,26 @@ impl Layout {
             };
             self.add(Cmd::Settings(item), Rect::new(margin, top, nav, p(38)));
         }
+        if page == SettingsPage::Associations {
+            let count = crate::associations::EXTENSIONS.len();
+            let rows = (count + 1).div_ceil(2) as i32;
+            let pitch = ((self.area.h - first - p(38)) / rows).min(p(62));
+            self.cards.push(Rect::new(x, first, w, rows * pitch));
+            let cell = w / 2;
+            for i in 0..=count {
+                let left = x + (i % 2) as i32 * cell;
+                let top = first + (i / 2) as i32 * pitch;
+                self.add(
+                    Cmd::ToggleExtension(i.checked_sub(1)),
+                    Rect::new(left + p(4), top + p(3), cell - p(8), pitch - p(6)),
+                );
+            }
+            self.add(
+                Cmd::FileAssociations,
+                Rect::new(x + w - p(112), y + p(2), p(112), p(32)),
+            );
+            return;
+        }
         if page == SettingsPage::Fonts {
             self.add(
                 Cmd::FontReset,
@@ -856,6 +877,7 @@ mod tests {
                     SettingsPage::View,
                     SettingsPage::Info,
                     SettingsPage::Fonts,
+                    SettingsPage::Associations,
                 ] {
                     let font_page = page == SettingsPage::Fonts;
                     let d = Display {
@@ -866,7 +888,16 @@ mod tests {
                     };
                     let l = Layout::build(scale.px(width), scale.px(height), scale, &d);
                     assert_eq!(l.button(Cmd::Tab(0)).unwrap().x, scale.px(10));
-                    assert_eq!(l.cards.len(), if font_page { 2 } else { page.rows().len() });
+                    assert_eq!(
+                        l.cards.len(),
+                        if font_page {
+                            2
+                        } else if page == SettingsPage::Associations {
+                            1
+                        } else {
+                            page.rows().len()
+                        }
+                    );
                     for c in &l.cards {
                         assert!(
                             c.y >= l.title.bottom() && c.bottom() <= l.area.h && c.w > 0 && c.h > 0

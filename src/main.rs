@@ -5,6 +5,8 @@ mod alias;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod associations;
+#[cfg(windows)]
 mod command;
 #[cfg(windows)]
 mod dialog;

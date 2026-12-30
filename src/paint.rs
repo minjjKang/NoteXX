@@ -532,6 +532,18 @@ impl Canvas<'_> {
             c.ink,
             DT_LEFT,
         );
+        if d.page == SettingsPage::Associations {
+            self.round(first, 6, c.line);
+            self.round(first.inset(1, 1), 5, if d.dark { c.base } else { c.paper });
+            self.text(
+                Rect::new(first.x + p(2), first.bottom() + p(6), first.w, p(24)),
+                "선택한 형식을 등록한 뒤 Windows에서 기본 앱을 지정하세요.",
+                f.small,
+                c.dim,
+                DT_LEFT,
+            );
+            return;
+        }
         if d.page == SettingsPage::Fonts {
             self.font_settings();
             return;
@@ -880,6 +892,7 @@ impl Canvas<'_> {
                     SettingsPage::General => "\u{e713}",
                     SettingsPage::View => "\u{e7f4}",
                     SettingsPage::Info => "\u{e946}",
+                    SettingsPage::Associations => "\u{e8a5}",
                     SettingsPage::Fonts => unreachable!(),
                 };
                 self.icon(Rect::new(r.x, r.y, p(40), r.h), glyph, ink);
@@ -893,14 +906,44 @@ impl Canvas<'_> {
                     );
                 }
             }
+            Cmd::ToggleExtension(index) => {
+                let count = d.extensions.iter().filter(|&&on| on).count();
+                let total = d.extensions.len();
+                let all = format!("전체 선택  ({count}/{total})");
+                let (label, checked, mixed) = match index {
+                    Some(i) => (crate::associations::EXTENSIONS[i], d.extensions[i], false),
+                    None => (all.as_str(), count == total, count > 0 && count < total),
+                };
+                let box_rect = Rect::new(r.x + p(12), r.mid_y() - p(10), p(20), p(20));
+                self.round(box_rect, 4, if checked || mixed { c.accent } else { c.dim });
+                if checked {
+                    self.icon(box_rect, "\u{e73e}", c.paper);
+                } else if mixed {
+                    self.rect(
+                        Rect::new(box_rect.x + p(4), r.mid_y() - p(1), p(12), p(2)),
+                        c.paper,
+                    );
+                } else {
+                    self.round(box_rect.inset(p(1), p(1)), 3, c.field);
+                }
+                self.text(
+                    Rect::new(r.x + p(44), r.y, r.w - p(48), r.h),
+                    label,
+                    if index.is_none() { f.bold } else { f.text },
+                    c.ink,
+                    DT_LEFT,
+                );
+            }
             Cmd::Back => self.icon(r, "\u{e72b}", ink),
             Cmd::Panel => self.icon(r, "\u{e713}", ink),
-            Cmd::FontReset | Cmd::CheckUpdate => {
+            Cmd::FontReset | Cmd::CheckUpdate | Cmd::FileAssociations => {
                 self.round(r, 6, c.line);
                 self.round(r.inset(1, 1), 6, if hot { bg } else { c.field });
                 self.center(
                     r,
-                    if cmd == Cmd::CheckUpdate {
+                    if cmd == Cmd::FileAssociations {
+                        "적용"
+                    } else if cmd == Cmd::CheckUpdate {
                         if d.checking {
                             "확인 중…"
                         } else {
