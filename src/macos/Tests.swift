@@ -196,6 +196,12 @@
                 try expect(editors.count == 4 && editors.last?.source.string == draft)
                 try expect(!fm.fileExists(atPath: session.legacyFile.path))
                 try expect(try LightSession(folder: tmp).read().flatMap { $0 }.count == 4)
+                let blank = light()
+                switchToPro(from: blank)
+                try expect(editors.count == 5 && !editors.contains { $0 === blank })
+                let restoredDraft = editors[1]
+                switchToPro(from: restoredDraft)
+                try expect(editors.contains { $0 === restoredDraft } && restoredDraft.source.string == draft)
                 dock.performActionForItem(at: 1)
                 try expect(proMenuItems.allSatisfy { !$0.isHidden })
                 dock.performActionForItem(at: 0)

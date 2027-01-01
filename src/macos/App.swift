@@ -185,7 +185,12 @@ final class App: NSObject, NSApplicationDelegate {
 
     @objc func showPro(_ sender: Any?) {
         if !App.testing { NSApp.activate(ignoringOtherApps: true) }
-        openPro()
+        switchToPro(from: active)
+    }
+
+    func switchToPro(from current: EditorWindow?) {
+        guard openPro() != nil else { return }
+        if let current, current.isBlank { current.close() }
     }
 
     @objc func switchMode(_ sender: Any?) {
