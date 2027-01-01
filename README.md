@@ -6,7 +6,11 @@ Windows 11 x64와 macOS용 한국어 텍스트·Markdown 편집기입니다. **L
 
 ## macOS에서 사용하기
 
-macOS 13 이상에서 Xcode Command Line Tools와 Rust 1.85 이상이 필요합니다. 프로젝트 루트에서 다음과 같이 실행합니다. 실행 중인 NoteXX가 있다면 작업을 저장하고 ⌘Q로 종료하세요.
+macOS 13 이상에서 Apple Silicon은 `arm64`, Intel은 `x86_64`용 DMG를 엽니다. **NoteXX**를 옆의 **Applications(응용 프로그램)** 폴더로 끌어다 놓고 디스크를 추출한 다음 응용 프로그램에서 NoteXX를 실행하세요. 기존 앱을 교체할 때는 먼저 작업을 저장하고 ⌘Q로 종료하세요.
+
+### Mac에서 직접 빌드하기
+
+Xcode Command Line Tools와 Rust 1.85 이상이 필요합니다. 프로젝트 루트에서 다음과 같이 실행합니다. 실행 중인 NoteXX가 있다면 작업을 저장하고 ⌘Q로 종료하세요.
 
 ```sh
 ./scripts/build-macos.sh --check --install
@@ -14,6 +18,7 @@ open /Applications/NoteXX.app
 ```
 
 - `--check`는 Rust 서식, Clippy, 단위 테스트를 검사하고 창을 화면에 표시하지 않고 AppKit 편집과 자동 저장, 세션 복구, 이미지 크기 조절을 테스트합니다. 임시 폴더에 복구 키를 생성하고 테스트 전용 클립보드를 사용합니다. 실제 키체인에는 접근하지 않습니다.
+- `./scripts/build-macos.sh --dmg`는 Sparkle 서명 키 없이 설치용 `dist/NoteXX-<버전>-macos-<아키텍처>.dmg`를 만듭니다.
 - 기본 출력은 `dist/NoteXX.app`입니다. 현재 Mac의 프로세서용으로 빌드하고 로컬 서명합니다. `--install`은 앱을 `/Applications`에 복사합니다. 실행할 때 Rust나 별도 런타임은 필요하지 않습니다.
 - **⌘⇧O**로 Light와 Pro를 전환합니다. Light는 일반 텍스트 탭과 암호화한 세션 복구를 지원합니다. Pro에서 **⌘⇧P**로 원문과 미리 보기를 나란히 열고 클립보드 이미지를 붙여넣거나 크기를 조절합니다. [Mac 사용법](docs/macos.md)은 앱의 **도움말 → NoteXX 사용법**에서도 읽을 수 있습니다.
 - Mac 앱의 자동 업데이트에는 [Sparkle](https://sparkle-project.org/documentation/)을 사용합니다. 첫 빌드에서 공식 배포 파일을 내려받아 SHA-256과 코드 서명을 확인합니다. Sparkle 라이선스는 앱의 Resources 폴더에 포함됩니다. Cargo만으로 빌드한 개발용 실행 파일에는 업데이트 기능이 없습니다.
@@ -21,9 +26,9 @@ open /Applications/NoteXX.app
 
 ### Mac 업데이트 배포
 
-버전을 올리고 `./scripts/build-macos.sh --check --package`를 실행합니다. 이 Mac의 키체인에서 `com.github.minjjKang.NoteXX` 계정의 Sparkle 서명 키를 사용합니다. 이 키는 기존 설치본의 신뢰 기준이므로 안전한 위치에 별도로 백업해 두세요. 다른 Mac에서 새 키를 만들면 기존 설치본이 업데이트를 거부합니다.
+버전을 올리고 `./scripts/build-macos.sh --check --package`를 실행합니다. `--package`는 설치용 DMG와 자동 업데이트용 ZIP, XML을 함께 만듭니다. 이 Mac의 키체인에서 `com.github.minjjKang.NoteXX` 계정의 Sparkle 서명 키를 사용합니다. 이 키는 기존 설치본의 신뢰 기준이므로 안전한 위치에 별도로 백업해 두세요. 다른 Mac에서 새 키를 만들면 기존 설치본이 업데이트를 거부합니다.
 
-`dist/NoteXX-<버전>-macos-<아키텍처>.zip`과 `dist/appcast-macos-<아키텍처>.xml`을 GitHub의 같은 `v<버전>` 정식 릴리스에 첨부합니다. 앱은 최신 정식 릴리스에서 해당 프로세서용 서명된 목록을 읽습니다. Windows용 `latest.json`과 MSI도 그대로 유지합니다. 빌드 스크립트는 배포물을 업로드하지 않습니다. 현재 빌드는 로컬용 임시 코드 서명이며 공개 배포용 Apple Developer ID 서명과 공증은 별도로 진행해야 합니다.
+설치용 DMG, `dist/NoteXX-<버전>-macos-<아키텍처>.zip`과 `dist/appcast-macos-<아키텍처>.xml`을 GitHub의 같은 `v<버전>` 정식 릴리스에 첨부합니다. 앱은 최신 정식 릴리스에서 해당 프로세서용 서명된 목록을 읽습니다. Windows용 `latest.json`과 MSI도 그대로 유지합니다. 빌드 스크립트는 배포물을 업로드하지 않습니다. 현재 빌드는 로컬용 임시 코드 서명이며 공개 배포용 Apple Developer ID 서명과 공증은 별도로 진행해야 합니다.
 
 ## Windows에서 사용하기
 

@@ -4,12 +4,14 @@ cd "$(dirname "$0")/.."
 check=false
 install=false
 package=false
+dmg=false
 for arg in "$@"; do
     case "$arg" in
         --check) check=true ;;
         --install) install=true ;;
-        --package) package=true ;;
-        *) echo "Usage: $0 [--check] [--install] [--package]" >&2; exit 2 ;;
+        --dmg) dmg=true ;;
+        --package) package=true; dmg=true ;;
+        *) echo "Usage: $0 [--check] [--install] [--dmg] [--package]" >&2; exit 2 ;;
     esac
 done
 if pgrep -x NoteXX >/dev/null; then
@@ -65,6 +67,9 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose "$app"
 if $check; then
     xcrun swift scripts/verify-dock.swift "$app"
+fi
+if $dmg; then
+    scripts/package-dmg.sh "$app" "dist/NoteXX-$version-macos-$arch.dmg"
 fi
 if $package; then
     account=com.github.minjjKang.NoteXX
