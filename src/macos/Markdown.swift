@@ -6,7 +6,7 @@ final class SourceView: NSTextView {
     @objc func insertDateTime(_ sender: Any?) {
         guard isEditable, let owner else { return }
         do {
-            let text = try owner.core.dateText(DateFormatSettings.pattern)
+            let text = try owner.core.dateText(owner.app.preferences.dateFormat)
             insertText(text, replacementRange: selectedRange())
         } catch {
             showError(error)
@@ -193,12 +193,7 @@ extension EditorWindow {
     }
 
     func applyPreferences() {
-        let settings = UserDefaults.standard
-        let size = CGFloat(settings.integer(forKey: "fontSize"))
-        let points = size > 0 ? size : 15
-        source.font =
-            NSFont(name: settings.string(forKey: "fontName") ?? "Menlo", size: points)
-            ?? NSFont.monospacedSystemFont(ofSize: points, weight: .regular)
+        source.font = app.preferences.style(pro: pro).font
         source.isHorizontallyResizable = !wrap
         sourceScroll.hasHorizontalScroller = !wrap
         source.textContainer?.widthTracksTextView = wrap
@@ -212,31 +207,16 @@ extension EditorWindow {
     }
 
     @objc func toggleWrap(_ sender: Any?) {
-        UserDefaults.standard.set(wrap, forKey: "noWrap")
-        app.editors.forEach { $0.applyPreferences() }
+        app.preferences.edit(pro: pro) { $0.wrap.toggle() }
     }
 
     @objc func chooseFont(_ sender: Any?) {
-        let manager = NSFontManager.shared
-        manager.target = self
-        if let font = source.font { manager.setSelectedFont(font, isMultiple: false) }
-        manager.orderFrontFontPanel(sender)
-    }
-
-    @objc func changeFont(_ sender: NSFontManager) {
-        guard let current = source.font else { return }
-        let font = sender.convert(current)
-        UserDefaults.standard.set(font.fontName, forKey: "fontName")
-        setSize(Int(font.pointSize))
+        app.preferences.chooseFont(pro: pro)
     }
 
     @objc func zoomText(_ sender: NSMenuItem) {
-        let current = Int(source.font?.pointSize ?? 15)
-        setSize(sender.tag == 0 ? 15 : current + sender.tag)
-    }
-
-    private func setSize(_ points: Int) {
-        UserDefaults.standard.set(min(72, max(8, points)), forKey: "fontSize")
-        app.editors.forEach { $0.applyPreferences() }
+        app.preferences.edit(pro: pro) {
+            $0.size = sender.tag == 0 ? 15 : $0.size + sender.tag
+        }
     }
 }

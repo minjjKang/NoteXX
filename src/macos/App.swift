@@ -44,6 +44,8 @@ final class App: NSObject, NSApplicationDelegate {
     #if SPARKLE
         let updates = Updates()
     #endif
+    lazy var preferences = Preferences(app: self)
+    lazy var settingsWindow = SettingsWindow(preferences: preferences)
     lazy var session = LightSession(folder: dataFolder)
     lazy var stickyArchive = EncryptedArchive<StickyState>(
         directory: dataFolder.appendingPathComponent("Stickies", isDirectory: true))
@@ -64,6 +66,7 @@ final class App: NSObject, NSApplicationDelegate {
         #if SPARKLE
             updates.start()
         #endif
+        preferences.applyAppearance()
         var pro = false
         var options = true
         var files = pendingFiles

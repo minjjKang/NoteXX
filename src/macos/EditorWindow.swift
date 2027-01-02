@@ -64,7 +64,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
     var autoSave: Timer?
     var renderTimer: Timer?
     var mode = 0
-    var wrap: Bool { !UserDefaults.standard.bool(forKey: "noWrap") }
+    var wrap: Bool { app.preferences.style(pro: pro).wrap }
 
     init(app: App, pro: Bool) {
         self.app = app

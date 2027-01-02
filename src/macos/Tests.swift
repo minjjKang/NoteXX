@@ -181,6 +181,36 @@
             try pro.load("book", ["index": 0])
         }
 
+        private func testPreferences(light: EditorWindow, pro: EditorWindow, defaults: UserDefaults) throws {
+            let window = try require(settingsWindow.window)
+            try expect(window.title == "NoteXX 설정" && window.tabbingMode == .disallowed)
+            try expect(window.windowController === settingsWindow)
+            let content = try require(window.contentView)
+            content.layoutSubtreeIfNeeded()
+            try expect(content.bounds.width >= 500)
+            try expect(light.source.font?.pointSize == 17 && pro.source.font?.pointSize == 17)
+            preferences.setSeparate(true, usingPro: false)
+            var changes = 0
+            let observer = preferences.objectWillChange.sink { changes += 1 }
+            pro.toggleWrap(nil)
+            observer.cancel()
+            try expect(changes == 1)
+            let menuItem = NSMenuItem(title: "자동 줄 바꿈", action: #selector(EditorWindow.toggleWrap), keyEquivalent: "")
+            try expect(pro.validateMenuItem(menuItem) && menuItem.state == .off)
+            try expect(light.validateMenuItem(menuItem) && menuItem.state == .on)
+            preferences.edit(pro: true) { $0.size = 90 }
+            try expect(light.wrap && !pro.wrap && pro.source.isHorizontallyResizable)
+            try expect(light.source.font?.pointSize == 17 && pro.source.font?.pointSize == 72)
+            preferences.dateFormat = "YYYYMMDD"
+            let restored = Preferences(app: self, defaults: defaults)
+            try expect(restored.separate && restored.dateFormat == "YYYYMMDD")
+            try expect(restored.style(pro: true) == EditorStyle(size: 72, wrap: false))
+            preferences.setSeparate(false, usingPro: true)
+            try expect(!light.wrap && light.source.font?.pointSize == 72)
+            preferences.edit(pro: false) { $0 = EditorStyle() }
+            try expect(light.wrap && pro.wrap && pro.source.font?.pointSize == 15)
+        }
+
         func testWindows() {
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             dataFolder = tmp
@@ -188,6 +218,11 @@
             do {
                 try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
                 defer { try? FileManager.default.removeItem(at: tmp) }
+                let suite = UUID().uuidString
+                let defaults = try require(UserDefaults(suiteName: suite))
+                defer { defaults.removePersistentDomain(forName: suite) }
+                defaults.set(17, forKey: "fontSize")
+                preferences = Preferences(app: self, defaults: defaults)
                 let url = tmp.appendingPathComponent("테스트.md")
                 let input = "# 한글 💡\r\n\r\n- [ ] 확인\n"
                 try Data(input.utf8).write(to: url)
@@ -326,6 +361,7 @@
                 try expect(pro.sourceScroll.frame.width > 200 && pro.sourceScroll.frame.height > 200)
                 pro.source.insertText("# 기록\n- [ ] 확인", replacementRange: NSRange(location: 0, length: 0))
                 try expect(pro.dirty)
+                try testPreferences(light: restoredDraft, pro: pro, defaults: defaults)
                 try testNavigation(pro)
                 RunLoop.main.run(until: Date().addingTimeInterval(1.2))
                 try expect(!pro.dirty)
