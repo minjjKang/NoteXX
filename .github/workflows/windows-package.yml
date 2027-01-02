@@ -9,7 +9,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Install WiX 3.14.1
@@ -23,7 +23,7 @@ jobs:
         run: |
           if (Get-Process NoteXX -ErrorAction SilentlyContinue) { throw 'NoteXX is running' }
           .\build.ps1 -Check -Package
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: windows-x64
           path: |
