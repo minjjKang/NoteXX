@@ -1,0 +1,34 @@
+name: Package Windows x64
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install WiX 3.14.1
+        run: |
+          Invoke-WebRequest https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip -OutFile wix.zip
+          if ((Get-FileHash wix.zip -Algorithm SHA256).Hash -ne '6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31') {
+            throw 'Unexpected WiX archive checksum'
+          }
+          Expand-Archive wix.zip .tools/wix
+      - name: Check and package
+        run: |
+          if (Get-Process NoteXX -ErrorAction SilentlyContinue) { throw 'NoteXX is running' }
+          .\build.ps1 -Check -Package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            dist/*.msi
+            dist/*.zip
+            dist/latest.json
+      - name: Run extended tests including desktop integration
+        run: cargo test --locked -- --include-ignored
