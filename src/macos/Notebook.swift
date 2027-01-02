@@ -1,5 +1,15 @@
 import AppKit
 
+final class LibraryTableView: NSTableView {
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let row = row(at: convert(event.locationInWindow, from: nil))
+        guard row >= 0, let editor = delegate as? EditorWindow,
+            editor.selectLibraryRow(self, row: row)
+        else { return nil }
+        return editor.libraryMenu(for: self)
+    }
+}
+
 extension EditorWindow: NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     func numberOfRows(in tableView: NSTableView) -> Int {
         guard let catalogue else { return 0 }
@@ -65,10 +75,45 @@ extension EditorWindow: NSTableViewDataSource, NSTableViewDelegate, NSSearchFiel
         guard !loading, let table = notification.object as? NSTableView, table.selectedRow >= 0 else {
             return
         }
-        let row = table.selectedRow
-        if table === books && row == catalogue?.book && search.stringValue.isEmpty { return }
-        if table === notes && row == catalogue?.note { return }
-        change(table === books ? "book" : "note", ["index": row])
+        selectLibraryRow(table, row: table.selectedRow)
+    }
+
+    @discardableResult
+    func selectLibraryRow(_ table: NSTableView, row: Int) -> Bool {
+        guard !loading, let catalogue else { return false }
+        let book = table === books
+        if book ? (row == catalogue.book && search.stringValue.isEmpty) : row == catalogue.note {
+            if table.selectedRow != row {
+                table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            }
+            return true
+        }
+        return change(book ? "book" : "note", ["index": row])
+    }
+
+    func libraryMenu(for table: NSTableView) -> NSMenu {
+        let menu = NSMenu()
+        func command(_ tag: Int) {
+            menu.item(Self.noteTitles[tag], #selector(noteCommand), tag: tag, target: self)
+        }
+        if table === books {
+            command(0)
+            command(1)
+            command(2)
+            menu.separator()
+            command(8)
+            command(9)
+            command(10)
+            menu.separator()
+            command(3)
+        } else {
+            command(5)
+            command(6)
+            menu.item("사본 내보내기…", #selector(saveAs), target: self)
+            menu.separator()
+            command(7)
+        }
+        return menu
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -99,14 +144,16 @@ extension EditorWindow: NSTableViewDataSource, NSTableViewDelegate, NSSearchFiel
         }
     }
 
-    func change(_ op: String, _ args: [String: Any] = [:], text: String = "") {
+    @discardableResult
+    func change(_ op: String, _ args: [String: Any] = [:], text: String = "") -> Bool {
         if commitNote() {
             do {
                 try load(op, args, text: text)
-                return
+                return true
             } catch { showError(error) }
         }
         if let catalogue { showCatalogue(catalogue) }
+        return false
     }
 
     func importFiles(_ urls: [URL]) {

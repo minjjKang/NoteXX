@@ -24,6 +24,14 @@ extension NSMenu {
     func separator() { addItem(.separator()) }
 }
 
+extension EditorWindow {
+    static let noteTitles = [
+        "새 노트북…", "하위 노트북 추가…", "노트북 이름 변경…", "빈 노트북 삭제…",
+        "제목 및 본문 검색", "노트 제목 변경", "노트 이동…", "휴지통으로 이동…",
+        "노트북 폴더 열기", "휴지통 폴더 열기", "새로 고침",
+    ]
+}
+
 extension App {
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
@@ -90,11 +98,7 @@ extension App {
         }
 
         let notes = bar.group("노트")
-        for (i, label) in [
-            "새 노트북…", "하위 노트북 추가…", "노트북 이름 변경…", "빈 노트북 삭제…",
-            "제목 및 본문 검색", "노트 제목 변경", "노트 이동…", "휴지통으로 이동…",
-            "노트북 폴더 열기", "휴지통 폴더 열기", "새로 고침",
-        ].enumerated() {
+        for (i, label) in EditorWindow.noteTitles.enumerated() {
             if [4, 8].contains(i) { notes.separator() }
             let key = [0: "n", 4: "f", 6: "m", 10: "r"][i] ?? ""
             notes.item(label, #selector(EditorWindow.noteCommand), key, i == 10 ? .command : shift, tag: i)

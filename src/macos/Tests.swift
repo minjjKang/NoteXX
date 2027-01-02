@@ -12,6 +12,18 @@
     }
 
     extension App {
+        private func contextMenu(_ table: NSTableView, row: Int) throws -> NSMenu? {
+            let window = try require(table.window)
+            let rect = row < 0 ? NSRect(x: 0, y: -20, width: 10, height: 10) : table.rect(ofRow: row)
+            let point = NSPoint(x: rect.midX, y: rect.midY)
+            let event = try require(
+                NSEvent.mouseEvent(
+                    with: .rightMouseDown, location: table.convert(point, to: nil), modifierFlags: [],
+                    timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+                    clickCount: 1, pressure: 1))
+            return table.menu(for: event)
+        }
+
         private func testNavigation(_ editor: EditorWindow) throws {
             let nav = try require(editor.navigation)
             let window = try require(editor.window)
@@ -330,9 +342,27 @@
                 let previous = pro.path
                 try pro.load("newBook", ["name": "보관", "child": true])
                 try expect(pro.path == nil)
-                let results: Catalogue = try pro.core.call("search", ["name": "확인"])
-                try expect(results.notes.count == 1)
-                try pro.load("note", ["index": 0])
+                let child = try require(pro.catalogue?.book)
+                let bookMenu = try require(contextMenu(pro.books, row: child))
+                bookMenu.update()
+                try expect(bookMenu.items.filter { !$0.isSeparatorItem }.map(\.tag) == [0, 1, 2, 8, 9, 10, 3])
+                try expect(bookMenu.items.last?.isEnabled == true)
+                try expect(contextMenu(pro.notes, row: -1) == nil)
+                pro.search.stringValue = "확인"
+                pro.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: pro.search))
+                try expect(pro.catalogue?.notes.count == 1)
+                let noteMenu = try require(contextMenu(pro.notes, row: 0))
+                noteMenu.update()
+                try expect(noteMenu.items.map(\.title) == ["노트 제목 변경", "노트 이동…", "사본 내보내기…", "", "휴지통으로 이동…"])
+                try expect(noteMenu.items.filter { !$0.isSeparatorItem }.allSatisfy { $0.target === pro && $0.isEnabled })
+                try expect(noteMenu.items[2].action == #selector(EditorWindow.saveAs))
+                try expect(pro.path == previous && pro.search.stringValue == "확인")
+                let parent = try require(pro.catalogue?.book)
+                _ = try require(contextMenu(pro.books, row: child))
+                try expect(pro.path == nil && pro.search.stringValue.isEmpty)
+                let parentMenu = try require(contextMenu(pro.books, row: parent))
+                parentMenu.update()
+                try expect(parentMenu.items.last?.isEnabled == false)
                 try expect(pro.path == previous && pro.source.string.contains("[x]"))
 
                 try expect(proMenuItems.allSatisfy { !$0.isHidden })

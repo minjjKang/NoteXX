@@ -419,7 +419,13 @@ fn catalogue(lib: &Library) -> Value {
             })
         })
         .collect();
-    json!({"books":books,"notes":notes,"book":lib.selected.book,
+    let can_remove_book = books.len() > 1
+        && lib.book().notes.is_empty()
+        && !lib
+            .books
+            .iter()
+            .any(|b| Path::new(&b.name).parent() == Some(Path::new(&lib.book().name)));
+    json!({"canRemoveBook":can_remove_book,"books":books,"notes":notes,"book":lib.selected.book,
         "note":lib.visible.iter().position(|&p|p==lib.selected),
         "folder":lib.folder(),"leaf":lib.book().leaf(),
         "title":lib.note_at(lib.selected).map(|n|n.explicit_title())})
