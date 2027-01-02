@@ -26,6 +26,10 @@ final class StickyWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
     unowned let app: App
     let textView = NSTextView()
     private let pin = NSButton()
+    private let add = NSButton()
+    private let more = NSButton()
+    private let hide = NSButton()
+    private var controls: [NSButton] { [add, pin, more, hide] }
     private var state: StickyState
 
     init(app: App, state: StickyState) {
@@ -45,32 +49,48 @@ final class StickyWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
         window.setFrame(state.frame, display: false)
         fitToScreen()
 
-        let buttons = NSStackView()
-        buttons.spacing = 5
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            window.standardWindowButton(kind)?.isHidden = true
+        }
         for (button, icon, label, target, action) in [
-            (NSButton(), "plus", "새 스티커 메모", app as AnyObject, #selector(App.newSticky)),
+            (add, "plus", "새 스티커 메모", app as AnyObject, #selector(App.newSticky)),
             (pin, "pin", "항상 위", self, #selector(togglePin)),
-            (NSButton(), "ellipsis.circle", "메모 옵션", self, #selector(options)),
+            (more, "ellipsis.circle", "메모 옵션", self, #selector(options)),
+            (hide, "xmark", "메모 숨기기", self, #selector(closeTab)),
         ] {
+            button.title = ""
+            button.imagePosition = .imageOnly
             button.image = NSImage(systemSymbolName: icon, accessibilityDescription: label)
             button.toolTip = label
             button.target = target
             button.action = action
             button.isBordered = false
-            button.widthAnchor.constraint(equalToConstant: 24).isActive = true
-            buttons.addArrangedSubview(button)
+            button.isHidden = true
         }
-        let accessory = NSTitlebarAccessoryViewController()
-        buttons.frame = NSRect(x: 0, y: 0, width: 90, height: 24)
-        accessory.view = buttons
-        accessory.layoutAttribute = .right
-        window.addTitlebarAccessoryViewController(accessory)
+        // Keep the native draggable title bar and reserve fixed slots so hovering
+        // never changes the size or scroll position of the text view.
+        for (edge, group) in [(NSLayoutConstraint.Attribute.left, [add]), (.right, [pin, more, hide])] {
+            let accessory = NSTitlebarAccessoryViewController()
+            let strip = NSView(frame: NSRect(x: 0, y: 0, width: group.count * 28 + 8, height: 24))
+            for (index, button) in group.enumerated() {
+                button.frame = NSRect(x: index * 28 + (edge == .left ? 8 : 0), y: 0, width: 26, height: 24)
+                button.autoresizingMask = [.minYMargin, .maxYMargin]
+                strip.addSubview(button)
+            }
+            accessory.view = strip
+            accessory.layoutAttribute = edge
+            window.addTitlebarAccessoryViewController(accessory)
+        }
 
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         window.contentView = scroll
+        // Track the whole window, including the title bar and inactive notes.
+        scroll.superview?.addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self, userInfo: nil))
         textView.frame = scroll.contentView.bounds
         textView.autoresizingMask = [.width]
         textView.isVerticallyResizable = true
@@ -90,6 +110,14 @@ final class StickyWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
     }
 
     required init?(coder: NSCoder) { return nil }
+
+    override func mouseEntered(with event: NSEvent) {
+        controls.forEach { $0.isHidden = false }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        controls.forEach { $0.isHidden = true }
+    }
 
     func snapshot() -> StickyState {
         var result = state
@@ -192,7 +220,12 @@ final class StickyWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         state.hidden = true
-        if app.saveStickies() { sender.orderOut(nil) } else { state.hidden = false }
+        if app.saveStickies() {
+            controls.forEach { $0.isHidden = true }
+            sender.orderOut(nil)
+        } else {
+            state.hidden = false
+        }
         return false
     }
 

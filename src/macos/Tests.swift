@@ -103,7 +103,20 @@
             dock.performActionForItem(at: 3)
             let first = try require(stickies.first)
             let window = try require(first.window)
-            try expect(window.titlebarAccessoryViewControllers.count == 1)
+            for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                try expect(window.standardWindowButton(kind)?.isHidden != false)
+            }
+            let buttons = window.titlebarAccessoryViewControllers.flatMap {
+                $0.view.subviews.compactMap { $0 as? NSButton }
+            }
+            try expect(buttons.count == 4 && buttons.allSatisfy { $0.isHidden })
+            let event = try require(NSEvent.enterExitEvent(
+                with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 1, userData: nil))
+            first.mouseEntered(with: event)
+            try expect(buttons.allSatisfy { !$0.isHidden })
+            first.mouseExited(with: event)
+            try expect(buttons.allSatisfy { $0.isHidden })
             try expect(first.textView.frame.width > 200 && !first.textView.isRichText)
             stickyTimer?.fire()
             try expect(!stickyDirty && stickyTimer == nil)
@@ -127,7 +140,10 @@
             let other = try require(stickies.last)
             try expect(other !== first && other.textView.string.isEmpty)
             try expect(!other.windowShouldClose(try require(other.window)))
-            try expect(!first.windowShouldClose(window))
+            first.mouseEntered(with: event)
+            let hide = try require(buttons.first { $0.toolTip == "메모 숨기기" })
+            hide.performClick(nil)
+            try expect(first.snapshot().hidden && buttons.allSatisfy { $0.isHidden })
             try expect(!stickyDirty && stickyTimer == nil)
             try pro.load("reload")
             try expect(pro.path == originalPath && pro.source.string == first.textView.string)
