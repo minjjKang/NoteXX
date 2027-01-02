@@ -2,6 +2,7 @@ import AppKit
 
 struct StickyState: Codable {
     var text = ""
+    var proStem: String?
     var frame: NSRect
     var color = 0
     var pinned = false
@@ -97,6 +98,32 @@ final class StickyWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
         return result
     }
 
+    var needsMigration: Bool {
+        state.proStem == nil && !state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func publish(deleting: Bool) throws -> String? {
+        let text = textView.string
+        guard deleting || needsMigration || text != state.text else { return nil }
+        struct Published: Decodable { let stem: String? }
+        var args: [String: Any] = [
+            "path": app.dataFolder.path, "previous": state.text, "delete": deleting,
+        ]
+        if let stem = state.proStem {
+            // Keep a pending Pro edit attached to its original file.
+            let editing = app.editors.contains {
+                $0.pro && $0.editingNote && $0.path?.hasSuffix("/스티커 메모/\(stem).md") == true
+            }
+            if !editing { args["stem"] = stem }
+        }
+        let result: Published = try Core().call("publishSticky", args, text: text)
+        if !deleting {
+            if let stem = result.stem { state.proStem = stem }
+            state.text = text
+        }
+        return result.stem
+    }
+
     private func fitToScreen() {
         guard let window, let area = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
         window.setFrame(StickyState.fit(window.frame, in: area), display: false)
@@ -154,7 +181,7 @@ final class StickyWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
     @objc private func deleteSticky(_ sender: Any?) {
         let alert = NSAlert()
         alert.messageText = "이 스티커 메모를 삭제할까요?"
-        alert.informativeText = "삭제한 메모는 복구할 수 없습니다."
+        alert.informativeText = "연결된 Pro 노트도 휴지통으로 이동합니다. Pro에서 따로 수정한 노트는 남습니다."
         alert.addButton(withTitle: "취소").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "삭제").hasDestructiveAction = true
         if alert.runModal() == .alertSecondButtonReturn { app.removeSticky(self) }
@@ -183,6 +210,7 @@ extension App {
         do {
             stickies = try stickyArchive.read().map { StickyWindow(app: self, state: $0) }
             for note in stickies { note.reveal(restore: true) }
+            if stickies.contains(where: { $0.needsMigration }) { _ = saveStickies() }
         } catch {
             let failure = EditorError(
                 message: "스티커 메모를 열 수 없어 기존 파일을 그대로 보관합니다.\n\(error.localizedDescription)")
@@ -227,9 +255,20 @@ extension App {
     func saveStickies(excluding deleted: StickyWindow? = nil) -> Bool {
         stickyTimer?.invalidate()
         stickyTimer = nil
+        var changed = [String]()
+        defer {
+            if !changed.isEmpty, let pro = editors.first(where: { $0.pro }) {
+                pro.refreshStickies(changed)
+            }
+        }
         do {
             if let stickyReadError { throw stickyReadError }
-            try stickyArchive.store(stickies.filter { $0 !== deleted }.map { $0.snapshot() })
+            let kept = stickies.filter { $0 !== deleted }
+            for note in kept {
+                if let stem = try note.publish(deleting: false) { changed.append(stem) }
+            }
+            if let stem = try deleted?.publish(deleting: true) { changed.append(stem) }
+            try stickyArchive.store(kept.map { $0.snapshot() })
             stickyDirty = false
             return true
         } catch {

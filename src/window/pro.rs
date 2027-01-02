@@ -416,6 +416,46 @@ impl Window {
         Ok(())
     }
 
+    pub fn editing_sticky(&self) -> Option<&str> {
+        let lib = self.library.as_ref()?;
+        if lib.book().name != crate::notebook::stickies::BOOK || !self.editing_note() {
+            return None;
+        }
+        lib.note_at(lib.selected).map(Note::stem)
+    }
+
+    fn editing_note(&self) -> bool {
+        let sidebar = self.frame.sidebar.as_ref().unwrap();
+        let lib = self.library.as_ref().unwrap();
+        let title = lib.note_at(lib.selected).map_or("", Note::explicit_title);
+        self.dirty()
+            || self.frame.composing.get() == self.source().0
+            || field_text(sidebar.title) != title
+    }
+
+    pub fn refresh_stickies(&mut self, stems: &[String]) -> io::Result<()> {
+        let editing = self.editing_note();
+        let query = field_text(self.frame.sidebar.as_ref().unwrap().filter);
+        let draft = if editing && !query.is_empty() {
+            Some(self.source().text()?)
+        } else {
+            None
+        };
+        let lib = self.library.as_mut().unwrap();
+        let reload = lib.update_stickies(stems, editing)?;
+        lib.search(&query, draft.as_deref());
+        if reload {
+            let lib = self.library.as_ref().unwrap();
+            let tab = self.read_note(lib, lib.selected)?;
+            self.install_note(tab, self.view(), true, true)?;
+        } else {
+            self.sync_library(true, true);
+            self.preview_title();
+            self.frame.reflow();
+        }
+        Ok(())
+    }
+
     pub fn autosave(&mut self) {
         if self.mode() != Mode::Pro || !self.dirty() {
             return;

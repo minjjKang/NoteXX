@@ -1,4 +1,4 @@
-//! Desktop notes are independent of editor tabs and Pro notebooks. Hidden
+//! Sticky window state is separate from the Markdown copies in Pro. Hidden
 //! notes keep their contents on disk without retaining a native edit control.
 use crate::{
     command::Mode,
@@ -8,6 +8,7 @@ use crate::{
     event::{queue, Event},
     font::{self, Font},
     layout::Scale,
+    notebook::stickies,
     paint::rgb,
     shell,
     window::session::protect,
@@ -64,6 +65,7 @@ pub enum Action {
 #[derive(Serialize, Deserialize)]
 struct Note {
     text: String,
+    pro_stem: Option<String>,
     x: i32,
     y: i32,
     width: i32,
@@ -95,6 +97,7 @@ pub struct Stickies {
     blocked: bool,
     dirty: bool,
     timer: bool,
+    published: Vec<String>,
 }
 
 impl Stickies {
@@ -106,6 +109,7 @@ impl Stickies {
             blocked: false,
             dirty: false,
             timer: false,
+            published: Vec::new(),
         }
     }
 
@@ -121,9 +125,16 @@ impl Stickies {
                 note.open(false)?;
             }
         }
+        self.dirty = notes
+            .iter()
+            .any(|note| note.pro_stem.is_none() && !note.text.trim().is_empty());
         self.notes = notes;
         self.blocked = false;
         Ok(())
+    }
+
+    pub fn take_published(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.published)
     }
 
     pub fn visible(&self) -> bool {
@@ -154,25 +165,25 @@ impl Stickies {
         true
     }
 
-    fn changed(&mut self) -> io::Result<()> {
+    fn changed(&mut self, editing: Option<&str>) -> io::Result<()> {
         self.dirty = true;
         if !self.timer {
             self.timer = unsafe { SetTimer(self.resident, SAVE_TIMER, 1000, None) != 0 };
             if !self.timer {
-                return self.flush();
+                return self.flush(editing);
             }
         }
         Ok(())
     }
 
-    pub fn flush(&mut self) -> io::Result<()> {
+    fn flush(&mut self, editing: Option<&str>) -> io::Result<()> {
         if self.dirty {
-            self.save(None)?;
+            self.save(None, editing)?;
         }
         Ok(())
     }
 
-    fn save(&mut self, deleted: Option<usize>) -> io::Result<()> {
+    fn save(&mut self, deleted: Option<usize>, editing: Option<&str>) -> io::Result<()> {
         if self.timer {
             unsafe {
                 KillTimer(self.resident, SAVE_TIMER);
@@ -180,21 +191,51 @@ impl Stickies {
             self.timer = false;
         }
         let previous = Stamp::of(&self.path)?;
-        let mut records = Vec::new();
+        let root = self.path.parent().unwrap();
         for (i, note) in self.notes.iter_mut().enumerate() {
-            if Some(i) != deleted {
-                note.capture()?;
-                records.push(&*note);
+            if Some(i) == deleted {
+                continue;
+            }
+            let text = note.capture()?;
+            let body = text.as_deref().unwrap_or(&note.text);
+            let linked = note
+                .pro_stem
+                .as_deref()
+                .filter(|&stem| body == note.text || editing != Some(stem));
+            if let Some(stem) = stickies::publish(root, linked, &note.text, body, false)? {
+                self.published.push(stem.clone());
+                note.pro_stem = Some(stem);
+            }
+            if let Some(text) = text {
+                note.text = text;
             }
         }
+        if let Some(i) = deleted {
+            let note = &self.notes[i];
+            if let Some(stem) = stickies::publish(
+                root,
+                note.pro_stem.as_deref().filter(|&s| editing != Some(s)),
+                &note.text,
+                "",
+                true,
+            )? {
+                self.published.push(stem);
+            }
+        }
+        let records: Vec<_> = self
+            .notes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, note)| (Some(i) != deleted).then_some(note))
+            .collect();
         let data = protect(&serde_json::to_vec(&records)?, true)?;
-        fs::create_dir_all(self.path.parent().unwrap())?;
+        fs::create_dir_all(root)?;
         document::store(&self.path, &data, previous)?;
         self.dirty = false;
         Ok(())
     }
 
-    pub fn handle(&mut self, hwnd: HWND, action: Action) -> io::Result<()> {
+    pub fn handle(&mut self, hwnd: HWND, action: Action, editing: Option<&str>) -> io::Result<()> {
         if self.blocked {
             return Err(io::Error::other(
                 "기존 스티커 메모를 읽을 수 없어 파일을 그대로 보관합니다.",
@@ -205,15 +246,15 @@ impl Stickies {
                 for note in &mut self.notes {
                     note.open(true)?;
                 }
-                return self.changed();
+                return self.changed(editing);
             }
             Action::New | Action::Show => {
                 let mut note = Note::blank(self.notes.len())?;
                 note.open(true)?;
                 self.notes.push(note);
-                return self.changed();
+                return self.changed(editing);
             }
-            Action::Save => return self.flush(),
+            Action::Save => return self.flush(editing),
             _ => (),
         }
         let Some(i) = self.index(hwnd) else {
@@ -223,7 +264,7 @@ impl Stickies {
         match action {
             Action::Hide => {
                 note.hidden = true;
-                if let Err(error) = self.save(None) {
+                if let Err(error) = self.save(None, editing) {
                     self.notes[i].hidden = false;
                     return Err(error);
                 }
@@ -233,17 +274,17 @@ impl Stickies {
                 if dialog::confirm(
                     hwnd,
                     "스티커 메모 삭제",
-                    "이 메모를 삭제할까요? 삭제한 메모는 복구할 수 없습니다.",
+                    "연결된 Pro 노트도 휴지통으로 이동합니다. Pro에서 따로 수정한 노트는 남습니다.",
                     "삭제",
                 ) {
-                    self.save(Some(i))?;
+                    self.save(Some(i), editing)?;
                     self.notes.remove(i);
                 }
             }
             Action::Context(pt) => {
                 dialog::field_context(hwnd, pt, note.view.as_ref().unwrap().edit.0, false);
             }
-            Action::Changed => self.changed()?,
+            Action::Changed => self.changed(editing)?,
             Action::Pin | Action::Color(_) => {
                 if let Action::Color(color) = action {
                     note.color = color;
@@ -251,7 +292,7 @@ impl Stickies {
                     note.pinned = !note.pinned;
                 }
                 note.apply_style();
-                self.changed()?;
+                self.changed(editing)?;
             }
             _ => (),
         }
@@ -285,6 +326,7 @@ impl Note {
             width,
             height: scale.px(280),
             text: String::new(),
+            pro_stem: None,
             color: 0,
             hidden: false,
             pinned: false,
@@ -299,11 +341,10 @@ impl Note {
         self.y = self.y.clamp(area.top, area.bottom - self.height);
     }
 
-    fn capture(&mut self) -> io::Result<()> {
+    fn capture(&mut self) -> io::Result<Option<String>> {
         let Some(view) = &self.view else {
-            return Ok(());
+            return Ok(None);
         };
-        self.text = view.edit.text()?;
         let mut r = RECT::default();
         unsafe {
             if IsIconic(view.hwnd) == 0 && GetWindowRect(view.hwnd, &mut r) != 0 {
@@ -313,7 +354,7 @@ impl Note {
                 self.height = r.bottom - r.top;
             }
         }
-        Ok(())
+        view.edit.text().map(Some)
     }
 
     fn open(&mut self, activate: bool) -> io::Result<()> {
@@ -574,12 +615,36 @@ mod tests {
     }
 
     #[test]
+    fn closed_legacy_stickies_are_published_once_without_showing_windows() {
+        let data = Scratch::new();
+        let mut board = Stickies::new(&data.0.join("session.dat"), null_mut());
+        let old = serde_json::json!([{
+            "text": "이전 메모", "hidden": true, "color": 0, "pinned": false,
+            "x": 0, "y": 0, "width": 320, "height": 280
+        }]);
+        fs::write(
+            &board.path,
+            protect(&serde_json::to_vec(&old).unwrap(), true).unwrap(),
+        )
+        .unwrap();
+        board.restore().unwrap();
+        assert!(board.dirty() && !board.visible());
+        board.flush(None).unwrap();
+        assert_eq!(board.take_published().len(), 1);
+        board.restore().unwrap();
+        assert!(!board.dirty() && !board.visible());
+        let (mut lib, _) = crate::notebook::Library::open(&data.0).unwrap();
+        lib.filter("이전 메모");
+        assert_eq!(lib.visible.len(), 1);
+    }
+
+    #[test]
     fn unreadable_notes_cannot_be_overwritten() {
         let data = Scratch::new();
         let mut board = Stickies::new(&data.0.join("session.dat"), null_mut());
         fs::write(&board.path, b"corrupt").unwrap();
         assert!(board.restore().is_err());
-        assert!(board.handle(null_mut(), Action::New).is_err());
+        assert!(board.handle(null_mut(), Action::New, None).is_err());
         assert_eq!(fs::read(board.path).unwrap(), b"corrupt");
     }
 
@@ -604,10 +669,10 @@ mod tests {
         other.text = "두 번째".into();
         board.notes.push(other);
         fs::create_dir(&board.path).unwrap();
-        assert!(board.handle(hwnd, Action::Hide).is_err());
+        assert!(board.handle(hwnd, Action::Hide, None).is_err());
         assert!(board.visible() && !board.notes[0].hidden);
         fs::remove_dir(&board.path).unwrap();
-        board.handle(hwnd, Action::Hide).unwrap();
+        board.handle(hwnd, Action::Hide, None).unwrap();
         assert!(!board.visible());
         let mut restored = Stickies::new(&light, null_mut());
         restored.restore().unwrap();
@@ -617,7 +682,7 @@ mod tests {
         assert_eq!(first.text, "외출 전 💡\r창문 닫기");
         let view = View::create(first).unwrap();
         assert_eq!(view.edit.text().unwrap(), first.text);
-        restored.save(Some(0)).unwrap();
+        restored.save(Some(0), None).unwrap();
         board.restore().unwrap();
         assert_eq!(board.notes.len(), 1);
         assert_eq!(board.notes[0].text, "두 번째");

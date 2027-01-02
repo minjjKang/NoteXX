@@ -103,6 +103,9 @@ impl App {
                 format!("스티커 메모를 열 수 없어 기존 파일을 그대로 보관합니다.\n{error}"),
             );
         }
+        if let Err(error) = app.flush_stickies() {
+            dialog::error(app.last, error);
+        }
         // Only the resident instance registers tasks. Shell policy or an
         // unavailable Explorer must not prevent opening documents.
         if ole_ready {
@@ -348,7 +351,7 @@ impl App {
         Ok(())
     }
     fn prepare_exit(&mut self) -> io::Result<bool> {
-        self.stickies.flush()?;
+        self.flush_stickies()?;
         self.refresh_unsaved();
         let light = self.recent_light();
         if !session::prepare_exit(&self.session_file, &mut self.windows, light)? {
@@ -380,8 +383,24 @@ impl App {
         }
     }
 
+    fn flush_stickies(&mut self) -> io::Result<()> {
+        if self.stickies.dirty() {
+            self.sticky_action(self.resident.hwnd, StickyAction::Save)?;
+        }
+        Ok(())
+    }
+
     fn sticky_action(&mut self, hwnd: HWND, action: StickyAction) -> io::Result<()> {
-        let result = self.stickies.handle(hwnd, action);
+        let editing = self.windows.iter().find_map(Window::editing_sticky);
+        let result = self.stickies.handle(hwnd, action, editing);
+        let stems = self.stickies.take_published();
+        if !stems.is_empty() {
+            if let Some(pro) = self.windows.iter_mut().find(|w| w.mode() == Mode::Pro) {
+                if pro.refresh_stickies(&stems).is_err() {
+                    pro.frame.notice("스티커 메모 목록을 새로 고쳐 주세요.");
+                }
+            }
+        }
         self.refresh_unsaved();
         result.map_err(|e| {
             io::Error::other(format!("스티커 메모 작업을 완료할 수 없습니다.\n{e}"))
@@ -444,7 +463,7 @@ impl App {
                     return Ok(());
                 }
                 Event::SessionBlocked => {
-                    self.stickies.flush()?;
+                    self.flush_stickies()?;
                     self.refresh_unsaved();
                     if let Some(i) = self.unprotected_window() {
                         self.show(i);
@@ -914,7 +933,7 @@ impl App {
             }
         }
         if last {
-            self.stickies.flush()?;
+            self.flush_stickies()?;
             self.running = false;
         } else {
             self.windows.remove(i);

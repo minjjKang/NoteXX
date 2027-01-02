@@ -83,6 +83,9 @@
             try expect(StickyState.fit(offscreen, in: area) == NSRect(x: -800, y: 490, width: 800, height: 150))
             restoreStickies()
             try expect(stickies.isEmpty)
+            let pro = try require(openPro())
+            let originalBook = pro.catalogue?.leaf
+            defer { pro.close() }
             dock.performActionForItem(at: 3)
             let first = try require(stickies.first)
             let window = try require(first.window)
@@ -94,6 +97,11 @@
             try expect(stickyDirty && stickyTimer != nil)
             stickyTimer?.fire()
             try expect(try stickyArchive.read().first?.text == first.textView.string)
+            try expect(pro.catalogue?.leaf == originalBook)
+            let index = try require(pro.catalogue?.books.firstIndex(of: "스티커 메모"))
+            try pro.load("book", ["index": index])
+            try expect(pro.catalogue?.notes == ["외출 전 💡"] && pro.source.string == first.textView.string)
+            let originalPath = pro.path
             first.togglePin(nil)
             let pink = NSMenuItem()
             pink.tag = 1
@@ -106,6 +114,9 @@
             try expect(other !== first && other.textView.string.isEmpty)
             try expect(!first.windowShouldClose(window))
             try expect(!stickyDirty && stickyTimer == nil)
+            try pro.load("reload")
+            try expect(pro.path == originalPath && pro.source.string == first.textView.string)
+            try expect(pro.catalogue?.notes.count == 1)
             let bytes = try Data(contentsOf: stickyArchive.file)
             try expect(bytes.range(of: Data("창문 닫기".utf8)) == nil)
             try expect(!FileManager.default.fileExists(atPath: session.file.path))
@@ -120,10 +131,34 @@
             try expect(restoredWindow.level == .floating && !restoredWindow.isVisible)
             dock.performActionForItem(at: 4)
             try expect(!restored.snapshot().hidden && stickies.count == 2)
+            restored.textView.string = "장보기\n포도"
+            try expect(saveStickies())
+            try expect(pro.catalogue?.notes == ["장보기"] && pro.path == originalPath)
+            try expect(pro.source.string == restored.textView.string)
             removeSticky(restored)
+            try expect(pro.path == nil && pro.catalogue?.notes.isEmpty == true)
             try expect(try stickyArchive.read().count == 1)
             removeSticky(try require(stickies.first))
             try expect(try stickyArchive.read().isEmpty && stickyTimer == nil)
+
+            // Earlier archives have no Pro link, including notes closed before upgrading.
+            let old = StickyState(text: "닫힌 메모", frame: frame, hidden: true)
+            try stickyArchive.store([old])
+            restoreStickies()
+            try expect(try stickyArchive.read().first?.proStem != nil)
+            try expect(pro.source.string == old.text && pro.catalogue?.notes.count == 1)
+            let migrated = try require(stickies.first)
+            try expect(migrated.snapshot().hidden)
+            pro.source.insertText("추가", replacementRange: NSRange(location: 0, length: 0))
+            let draft = pro.source.string
+            let selection = pro.source.selectedRange()
+            migrated.textView.string = "스티커에서 동시에 수정"
+            try expect(saveStickies())
+            try expect(pro.dirty && pro.source.string == draft && pro.source.selectedRange() == selection)
+            try expect(pro.catalogue?.notes.count == 2 && pro.commitNote())
+            removeSticky(migrated)
+            try expect(pro.catalogue?.notes.count == 1 && pro.source.string == draft)
+            try pro.load("book", ["index": 0])
         }
 
         func testWindows() {

@@ -1,6 +1,7 @@
 //! The directory tree is the catalogue. The last selection, pane widths and view live in
 //! pro.json. Names read from that file are matched against enumerated entries,
 //! never used to construct a path for I/O.
+pub mod stickies;
 #[cfg(windows)]
 use crate::document::wide_os;
 use crate::document::{self, Format, Stamp};

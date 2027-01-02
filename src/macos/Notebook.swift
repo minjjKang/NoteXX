@@ -24,6 +24,27 @@ extension EditorWindow: NSTableViewDataSource, NSTableViewDelegate, NSSearchFiel
         return cell
     }
 
+    var editingNote: Bool {
+        dirty || source.hasMarkedText() || titleField.stringValue != (catalogue?.title ?? "")
+    }
+
+    func refreshStickies(_ stems: [String]) {
+        struct Update: Decodable {
+            let catalogue: Catalogue?
+            let document: Document?
+        }
+        do {
+            let editing = editingNote
+            let update: Update = try core.call(
+                "refreshStickies", ["stems": stems, "query": search.stringValue, "dirty": editing],
+                text: editing ? source.string : "")
+            if let doc = update.document { apply(doc, "note") }
+            if let data = update.catalogue { showCatalogue(data) }
+        } catch {
+            status.stringValue = "스티커 메모 목록을 새로 고쳐 주세요."
+        }
+    }
+
     func showCatalogue(_ data: Catalogue) {
         let wasLoading = loading
         loading = true

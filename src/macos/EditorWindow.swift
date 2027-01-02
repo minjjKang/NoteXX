@@ -96,6 +96,10 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
 
     func load(_ op: String, _ args: [String: Any] = [:], text: String = "") throws {
         let doc: Document = try core.call(op, args, text: text)
+        apply(doc, op)
+    }
+
+    func apply(_ doc: Document, _ op: String) {
         loading = true
         defer { loading = false }
         autoSave?.invalidate()
