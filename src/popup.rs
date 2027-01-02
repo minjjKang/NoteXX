@@ -152,6 +152,7 @@ impl Popup {
             VK_DELETE => label.push_str("Del"),
             VK_F3 => label.push_str("F3"),
             VK_F4 => label.push_str("F4"),
+            VK_F5 => label.push_str("F5"),
             _ => return None,
         }
         self.rows

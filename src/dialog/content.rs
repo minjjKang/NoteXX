@@ -25,6 +25,7 @@ use windows_sys::Win32::{
     },
 };
 
+const PREVIEW: i32 = 103;
 const FIELD: i32 = 100;
 const LABEL: i32 = 101;
 const HEADING: i32 = 102;
@@ -34,6 +35,7 @@ struct Card<'a> {
     title: &'a str,
     body: &'a str,
     initial: Option<&'a str>,
+    date_format: bool,
     buttons: &'a [Button],
     default: i32,
 }
@@ -67,6 +69,7 @@ pub fn message(owner: HWND, text: &str, options: u32) -> io::Result<i32> {
         owner,
         Card {
             title,
+            date_format: false,
             body: text,
             initial: None,
             buttons,
@@ -81,6 +84,7 @@ pub fn confirm(owner: HWND, title: &str, text: &str, action: &'static str) -> io
         owner,
         Card {
             title,
+            date_format: false,
             body: text,
             initial: None,
             buttons: &[(IDYES, action), (IDCANCEL, "취소")],
@@ -88,6 +92,39 @@ pub fn confirm(owner: HWND, title: &str, text: &str, action: &'static str) -> io
         },
     )?;
     Ok(id == IDYES)
+}
+
+pub fn date_format(owner: HWND, initial: &str) -> io::Result<Option<String>> {
+    let (id, value) = show(
+        owner,
+        Card {
+            title: "시간/날짜 형식 (F5)",
+            body: "예시  YYYYMMDD  ·  YYYY-MM-DD HH:mm:ss\r\n비워 두면 시스템 기본값을 사용합니다.",
+            initial: Some(initial),
+            date_format: true,
+            buttons: &[(IDOK, "저장"), (IDCANCEL, "취소")],
+            default: IDOK,
+        },
+    )?;
+    Ok((id == IDOK).then_some(value))
+}
+
+unsafe fn preview_date(hwnd: HWND) -> bool {
+    let mut buf = [0u16; 256];
+    let len = GetDlgItemTextW(hwnd, FIELD, buf.as_mut_ptr(), 256) as usize;
+    let pattern = String::from_utf16_lossy(&buf[..len]);
+    let result = crate::window::current_date_time(pattern.trim());
+    let valid = result.is_ok();
+    let text = match result {
+        Ok(value) => format!("미리 보기  {value}"),
+        Err(error) => error.to_string(),
+    };
+    SetDlgItemTextW(hwnd, PREVIEW, wide(&text).as_ptr());
+    windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
+        GetDlgItem(hwnd, IDOK),
+        valid as i32,
+    );
+    valid
 }
 
 pub fn prompt(owner: HWND, title: &str, label: &str, initial: &str) -> io::Result<Option<String>> {
@@ -100,6 +137,7 @@ pub fn prompt(owner: HWND, title: &str, label: &str, initial: &str) -> io::Resul
         owner,
         Card {
             title,
+            date_format: false,
             body: label,
             initial: Some(initial),
             buttons: &[(IDOK, action), (IDCANCEL, "취소")],
@@ -158,7 +196,13 @@ fn show(owner: HWND, card: Card<'_>) -> io::Result<(i32, String)> {
         SelectObject(dc, old);
         ReleaseDC(owner, dc);
         let (height, scroll) = card_height(scale, width, h, measure, card.initial.is_some());
-        let input = Rect::new(p(24), p(96), width - p(48), p(40));
+        let height = if card.date_format { p(314) } else { height };
+        let input = Rect::new(
+            p(24),
+            p(if card.date_format { 124 } else { 96 }),
+            width - p(48),
+            p(40),
+        );
         let state = State {
             card,
             scale,
@@ -287,7 +331,9 @@ unsafe fn init(hwnd: HWND, s: &State) -> bool {
         p(24),
         p(70),
         w - p(48),
-        if s.card.initial.is_some() {
+        if s.card.date_format {
+            p(50)
+        } else if s.card.initial.is_some() {
             p(22)
         } else {
             h - p(170)
@@ -331,6 +377,19 @@ unsafe fn init(hwnd: HWND, s: &State) -> bool {
         }
         SendMessageW(focus, EM_SETLIMITTEXT, 240, 0);
         SendMessageW(focus, EM_SETSEL, 0, -1);
+    }
+    if s.card.date_format
+        && control(
+            w!("STATIC"),
+            PREVIEW,
+            "",
+            SS_NOPREFIX,
+            Rect::new(p(24), p(176), w - p(48), p(56)),
+            s.fonts.text,
+        )
+        .is_null()
+    {
+        return false;
     }
     let count = s.card.buttons.len() as i32;
     let bw = (w - p(48) - p(8) * (count - 1)) / count;
@@ -431,6 +490,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         WM_INITDIALOG => {
             if !init(hwnd, s) {
                 EndDialog(hwnd, -2);
+            } else if s.card.date_format {
+                preview_date(hwnd);
             }
             0
         }
@@ -492,6 +553,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
         WM_COMMAND => {
             let id = wp as u16 as i32;
             if id == FIELD {
+                if s.card.date_format && (wp >> 16) as u32 == EN_CHANGE {
+                    preview_date(hwnd);
+                }
                 InvalidateRect(hwnd, &s.input.raw(), 0);
                 return 1;
             }
@@ -504,7 +568,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                 let Ok(text) = String::from_utf16(&buf[..len]) else {
                     return 1;
                 };
-                s.value.set(text);
+                if s.card.date_format {
+                    if !preview_date(hwnd) {
+                        return 1;
+                    }
+                    s.value.set(text.trim().to_owned());
+                } else {
+                    s.value.set(text);
+                }
             }
             EndDialog(hwnd, id as isize);
             1

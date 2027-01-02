@@ -3,12 +3,23 @@ import AppKit
 final class SourceView: NSTextView {
     weak var owner: EditorWindow?
 
+    @objc func insertDateTime(_ sender: Any?) {
+        guard isEditable, let owner else { return }
+        do {
+            let text = try owner.core.dateText(DateFormatSettings.pattern)
+            insertText(text, replacementRange: selectedRange())
+        } catch {
+            showError(error)
+        }
+    }
+
     override func paste(_ sender: Any?) {
         if owner?.pasteImage(from: .general) == true { return }
         super.paste(sender)
     }
 
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(insertDateTime(_:)) { return isEditable }
         if menuItem.action == #selector(paste(_:)), owner?.pro == true, owner?.path != nil,
             NSPasteboard.general.availableType(from: [.png, .tiff]) != nil
         {

@@ -897,6 +897,7 @@ impl Frame {
                             | Cmd::Theme(_)
                             | Cmd::Accent(_)
                             | Cmd::Wrap
+                            | Cmd::DateFormat
                             | Cmd::Background
                             | Cmd::Automatic
                             | Cmd::CheckUpdate

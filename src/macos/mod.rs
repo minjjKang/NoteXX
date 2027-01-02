@@ -31,6 +31,9 @@ pub fn run() {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Request {
+    FormatDate {
+        parts: [u16; 6],
+    },
     Snapshot,
     Restore {
         metadata: String,
@@ -202,6 +205,9 @@ impl Editor {
 
     fn request(&mut self, request: Request, text: &str) -> io::Result<Value> {
         match request {
+            Request::FormatDate { parts } => crate::date_time::render(text, parts)
+                .map(|text| json!({"text":text}))
+                .map_err(io::Error::other),
             Request::Snapshot => {
                 let metadata = serde_json::to_string(&(&self.format, &self.file))?;
                 Ok(json!({"metadata":metadata}))

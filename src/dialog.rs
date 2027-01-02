@@ -34,7 +34,7 @@ use crate::{
     markdown::Mark,
     popup::Popup,
 };
-pub use content::prompt;
+pub use content::{date_format, prompt};
 pub use files::{open, save_as};
 use std::io;
 use windows_sys::{
@@ -364,6 +364,8 @@ pub fn menu(
                     crate::frame::has_selection(hwnd, ed),
                 );
                 m.sep();
+                m.option("시간/날짜\tF5", Cmd::InsertDateTime, false, !readonly);
+                m.sep();
                 m.item("찾기(&F)...\tCtrl+F", Cmd::Search(Search::Find));
                 m.item("바꾸기(&H)...\tCtrl+H", Cmd::Search(Search::Replace));
                 m.item("다음 찾기\tF3", Cmd::Find(false));
@@ -511,7 +513,7 @@ pub fn menu(
                     m.sep();
                     m.item("폴더 열기", Cmd::Library(Lib::OpenFolder));
                     m.item("휴지통 폴더 열기", Cmd::Library(Lib::OpenTrash));
-                    m.item("새로 고침\tF5", Cmd::Library(Lib::Refresh));
+                    m.item("새로 고침\tCtrl+R", Cmd::Library(Lib::Refresh));
                     m.sep();
                     m.option(
                         "빈 노트북 삭제...",

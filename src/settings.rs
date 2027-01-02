@@ -132,6 +132,7 @@ pub struct Settings {
     pub pro: ViewSettings,
     pub background: bool,
     pub automatic: bool,
+    pub date_format: [u8; 96],
     pub hide_markdown: bool,
     pub zoom: i32,
     pub width: i32,
@@ -147,6 +148,7 @@ impl Default for Settings {
             pro: ViewSettings::default(),
             background: true,
             automatic: true,
+            date_format: [0; 96],
             hide_markdown: false,
             zoom: 100,
             width: 1040,
@@ -158,6 +160,20 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn date_format(&self) -> &str {
+        std::str::from_utf8(&self.date_format)
+            .unwrap()
+            .trim_end_matches('\0')
+    }
+    pub fn set_date_format(&mut self, value: &str) -> io::Result<()> {
+        if !value.is_empty() {
+            crate::date_time::render(value, [0; 6]).map_err(io::Error::other)?;
+        }
+        self.date_format.fill(0);
+        self.date_format[..value.len()].copy_from_slice(value.as_bytes());
+        Ok(())
+    }
+
     pub fn view(&self, mode: Mode) -> ViewSettings {
         match mode {
             Mode::Light => self.light,
@@ -198,6 +214,9 @@ impl Settings {
             let number =
                 |fallback: i32, min, max| value.parse::<i32>().unwrap_or(fallback).clamp(min, max);
             match name.trim() {
+                "date_format" => {
+                    let _ = cfg.set_date_format(value);
+                }
                 "automatic" => cfg.automatic = value.parse().unwrap_or(true),
                 "hide_markdown" => cfg.hide_markdown = value == "true",
                 "background" => cfg.background = value.parse().unwrap_or(true),
@@ -220,8 +239,8 @@ impl Settings {
     }
     fn serialize(self) -> String {
         format!(
-            "{}{}automatic={}\nbackground={}\nhide_markdown={}\nzoom={}\nwidth={}\nheight={}\npro_width={}\npro_height={}\n",
-            self.light.serialize(""), self.pro.serialize("pro_"),
+            "{}{}date_format={}\nautomatic={}\nbackground={}\nhide_markdown={}\nzoom={}\nwidth={}\nheight={}\npro_width={}\npro_height={}\n",
+            self.light.serialize(""), self.pro.serialize("pro_"), self.date_format(),
             self.automatic, self.background, self.hide_markdown, self.zoom,
             self.width,
             self.height,
@@ -239,6 +258,13 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn date_format_round_trips_and_invalid_entries_use_system_default() {
+        let mut cfg = Settings::default();
+        cfg.set_date_format("YYYY년 MM월 DD일").unwrap();
+        assert_eq!(Settings::parse(&cfg.serialize()), cfg);
+        assert_eq!(Settings::parse("date_format=bad").date_format(), "");
+    }
     #[test]
     fn legacy_view_settings_split_and_round_trip_without_overwriting_other_options() {
         let mut cfg = Settings::parse(

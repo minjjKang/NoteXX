@@ -29,6 +29,47 @@ use windows_sys::Win32::{
 
 const PREVIEW_LIMIT: i32 = 2 * 1024 * 1024;
 
+pub(crate) fn current_date_time(pattern: &str) -> io::Result<String> {
+    use std::ptr::null;
+    use windows_sys::Win32::{
+        Foundation::SYSTEMTIME,
+        Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS},
+        System::SystemInformation::GetLocalTime,
+    };
+
+    let mut now = SYSTEMTIME::default();
+    unsafe { GetLocalTime(&mut now) };
+    if !pattern.is_empty() {
+        return crate::date_time::render(
+            pattern,
+            [
+                now.wYear,
+                now.wMonth,
+                now.wDay,
+                now.wHour,
+                now.wMinute,
+                now.wSecond,
+            ],
+        )
+        .map_err(io::Error::other);
+    }
+    let format = |write: &dyn Fn(*mut u16, i32) -> i32| -> io::Result<String> {
+        let mut buf = [0u16; 256];
+        let len = write(buf.as_mut_ptr(), buf.len() as i32);
+        if len == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(String::from_utf16_lossy(&buf[..len as usize - 1]))
+    };
+    let time = format(&|buf, len| unsafe {
+        GetTimeFormatEx(null(), TIME_NOSECONDS, &now, null(), buf, len)
+    })?;
+    let date = format(&|buf, len| unsafe {
+        GetDateFormatEx(null(), DATE_SHORTDATE, &now, null(), buf, len, null())
+    })?;
+    Ok(format!("{time} {date}"))
+}
+
 struct Tab {
     edit: Edit,
     // Direct child of the frame. Pro doesn't need a separate container.
@@ -1391,6 +1432,11 @@ impl Window {
                 target.command(WM_COPY);
             }
             Cmd::SelectAll => target.select(0, -1),
+            Cmd::InsertDateTime if !read_only => {
+                let text = current_date_time(self.frame.screen.borrow().settings.date_format())?;
+                target.replace(&text);
+                self.content_changed(target.0);
+            }
             Cmd::Paste if !read_only => {
                 if self.mode() == Mode::Pro && crate::images::available() {
                     let link = crate::images::paste(self.hwnd())?;
@@ -1469,6 +1515,31 @@ pub(crate) mod tests {
         let mut window = Window::new_pro(Settings::default(), 0, &data.0).unwrap();
         window.set_view(View::Write).unwrap();
         (data, window)
+    }
+
+    #[test]
+    fn inserting_date_time_replaces_selection_and_undo_restores_it() {
+        let _guard = crate::edit::test_ui();
+        let mut w = test_window();
+        let ed = w.source();
+        ed.replace("앞선택뒤");
+        ed.select(1, 3);
+        w.edit_command(Cmd::InsertDateTime).unwrap();
+        let text = ed.text().unwrap();
+        assert!(text.starts_with('앞') && text.ends_with('뒤') && text.contains(' '));
+        w.edit_command(Cmd::Undo).unwrap();
+        assert_eq!(ed.text().unwrap(), "앞선택뒤");
+        w.frame
+            .screen
+            .borrow_mut()
+            .settings
+            .set_date_format("YYYYMMDD")
+            .unwrap();
+        ed.select(0, -1);
+        w.edit_command(Cmd::InsertDateTime).unwrap();
+        let date = ed.text().unwrap();
+        assert_eq!(date.len(), 8);
+        assert!(date.bytes().all(|c| c.is_ascii_digit()));
     }
 
     #[test]

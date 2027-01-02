@@ -663,7 +663,7 @@ impl Surface<'_> {
                     let key = msg.wParam as u16;
                     let held = |k: u16| GetKeyState(k as i32) < 0;
                     let (ctrl, shift, alt) = (held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU));
-                    if ctrl || alt || matches!(key, VK_DELETE | VK_F3) {
+                    if ctrl || alt || matches!(key, VK_DELETE | VK_F3 | VK_F5) {
                         if let Some(cmd) = self.menu.shortcut(key, ctrl, shift, alt) {
                             return Some(cmd);
                         }

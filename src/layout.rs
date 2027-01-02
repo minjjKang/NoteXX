@@ -151,7 +151,12 @@ impl SwitchMotion {
 impl SettingsPage {
     pub fn rows(self) -> &'static [Cmd] {
         match self {
-            Self::General => &[Cmd::Background, Cmd::NoteXXAlias, Cmd::Alias],
+            Self::General => &[
+                Cmd::DateFormat,
+                Cmd::Background,
+                Cmd::NoteXXAlias,
+                Cmd::Alias,
+            ],
             Self::View => &[
                 Cmd::ViewTarget(Some(Mode::Light)),
                 Cmd::Theme(Theme::System),

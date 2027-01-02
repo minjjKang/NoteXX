@@ -158,6 +158,13 @@
                 try expect(first.window?.tab.title == "제목 없음")
                 first.source.insertText("가", replacementRange: NSRange(location: 0, length: 0))
                 try expect(first.dirty && first.window?.tab.title == "가")
+                first.source.selectAll(nil)
+                first.source.insertDateTime(nil)
+                try expect(!first.source.string.isEmpty && !first.source.string.contains("가"))
+                let sample = Calendar(identifier: .gregorian).date(from: DateComponents(
+                    year: 2027, month: 1, day: 2, hour: 8, minute: 5, second: 9))!
+                try expect(try first.core.dateText("YYYYMMDD HH:mm:ss", now: sample) == "20270102 08:05:09")
+                first.source.selectAll(nil)
                 first.source.deleteBackward(nil)
                 try expect(first.isBlank && !first.dirty && first.canClose())
                 try expect(first.window?.tab.title == "제목 없음")

@@ -231,7 +231,7 @@ impl Window {
         let result = (|| {
             if Stamp::of(&current)? != self.tabs[0].stamp {
                 return Err(io::Error::other(
-                    "노트가 외부에서 변경되었습니다. F5로 새로 고쳐 주세요.",
+                    "노트가 외부에서 변경되었습니다. Ctrl+R로 새로 고쳐 주세요.",
                 ));
             }
             let text = self.source().prefix();
@@ -382,7 +382,7 @@ impl Window {
         let exact = library.selected.note.is_some() && library.current() == target;
         if !exact && why == Reload::OpenNote {
             return Err(io::Error::other(
-                "노트북에서 해당 노트를 찾을 수 없습니다. F5로 목록을 새로 고쳐 주세요.",
+                "노트북에서 해당 노트를 찾을 수 없습니다. Ctrl+R로 목록을 새로 고쳐 주세요.",
             ));
         }
         let same = self.tabs[0].path.as_deref() == Some(target);
@@ -495,7 +495,7 @@ impl Window {
             if !interactive {
                 return Err(io::Error::other("노트가 외부에서 변경되었습니다."));
             }
-            let text = format!("다른 곳에서 노트를 변경하거나 삭제했습니다.\n\n{}\n\n현재 내용으로 저장할까요?\n‘취소’를 누르면 편집 내용을 유지합니다. Ctrl+Shift+S로 사본을 내보내거나 F5로 다시 읽을 수 있습니다.",path.display());
+            let text = format!("다른 곳에서 노트를 변경하거나 삭제했습니다.\n\n{}\n\n현재 내용으로 저장할까요?\n‘취소’를 누르면 편집 내용을 유지합니다. Ctrl+Shift+S로 사본을 내보내거나 Ctrl+R로 다시 읽을 수 있습니다.",path.display());
             if !dialog::confirm(self.hwnd(), "노트 변경 확인", &text, "덮어쓰기") {
                 return Ok(None);
             }
@@ -612,7 +612,7 @@ impl Window {
         let (format, source, stamp) = document::load(&path)?;
         if source != expected {
             return Err(io::Error::other(
-                "저장한 노트 내용이 변경되었습니다. F5로 다시 확인해 주세요.",
+                "저장한 노트 내용이 변경되었습니다. Ctrl+R로 다시 확인해 주세요.",
             ));
         }
         let note = Note::created(&path, &source)?;
@@ -839,7 +839,7 @@ impl Window {
         let lib = self.library.as_ref().unwrap();
         if lib.selected.note.is_some() && Stamp::of(&lib.current())? != self.tabs[0].stamp {
             return Err(io::Error::other(
-                "다른 곳에서 노트를 변경하거나 삭제했습니다. F5로 새로 고친 뒤 다시 시도해 주세요.",
+                "다른 곳에서 노트를 변경하거나 삭제했습니다. Ctrl+R로 새로 고친 뒤 다시 시도해 주세요.",
             ));
         }
         Ok(())

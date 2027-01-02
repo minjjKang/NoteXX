@@ -762,6 +762,7 @@ impl App {
             | Cmd::Accent(_)
             | Cmd::Wrap
             | Cmd::HideMarkdown
+            | Cmd::DateFormat
             | Cmd::Background
             | Cmd::FontFamily
             | Cmd::FontStyle
@@ -988,6 +989,13 @@ impl App {
                     }
                 });
             }
+            Cmd::DateFormat => {
+                let Some(pattern) = dialog::date_format(frame.hwnd, self.prefs.date_format())?
+                else {
+                    return Ok(());
+                };
+                self.prefs.set_date_format(&pattern)?;
+            }
             Cmd::Automatic => self.prefs.automatic = !self.prefs.automatic,
             Cmd::Wrap => self.prefs.update_view(target, |v| v.wrap = !view.wrap),
             Cmd::HideMarkdown => self.prefs.hide_markdown = !self.prefs.hide_markdown,
@@ -1163,7 +1171,6 @@ impl App {
                     }
                     VK_F2 if msg.hwnd == s.books => return send(Cmd::Library(Lib::RenameBook)),
                     VK_F2 => return send(Cmd::Library(Lib::RenameNote)),
-                    VK_F5 => return send(Cmd::Library(Lib::Refresh)),
                     VK_ESCAPE if s.contains(msg.hwnd) => {
                         return send(Cmd::Library(Lib::ClearFilter))
                     }
@@ -1205,6 +1212,7 @@ impl App {
         }
         if ctrl && !alt {
             let cmd = match key {
+                VK_R if pro && !shift => Cmd::Library(Lib::Refresh),
                 VK_S if shift => Cmd::SaveAs,
                 VK_S => Cmd::Save,
                 VK_L if shift => Cmd::View(View::Styled),
@@ -1253,6 +1261,9 @@ impl App {
             VK_RETURN if field && msg.hwnd == f.replacement => send(Cmd::ReplaceOne),
             VK_RETURN if field => send(Cmd::Find(shift)),
             VK_F3 => send(Cmd::Find(shift)),
+            VK_F5 if !ctrl && !alt && !shift && msg.hwnd == w.source().0 => {
+                send(Cmd::InsertDateTime)
+            }
             VK_TAB if field => {
                 w.field_tab();
                 true

@@ -6,6 +6,7 @@ mod alias;
 mod app;
 #[cfg(windows)]
 mod command;
+mod date_time;
 #[cfg(windows)]
 mod dialog;
 mod document;

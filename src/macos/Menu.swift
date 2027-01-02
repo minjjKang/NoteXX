@@ -44,6 +44,8 @@ extension App {
             updates.addMenuItems(to: app)
         #endif
         app.separator()
+        app.item("설정…", #selector(showSettings(_:)), ",", target: self)
+        app.separator()
         app.item("NoteXX 가리기", #selector(NSApplication.hide(_:)), "h")
         app.item("다른 앱 가리기", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
         app.item("모두 보기", #selector(NSApplication.unhideAllApplications(_:)))
@@ -76,6 +78,7 @@ extension App {
         edit.item("복사", #selector(NSText.copy(_:)), "c")
         edit.item("붙여넣기", #selector(NSText.paste(_:)), "v")
         edit.item("모두 선택", #selector(NSText.selectAll(_:)), "a")
+        edit.item("시간/날짜", #selector(SourceView.insertDateTime(_:)), String(UnicodeScalar(NSF5FunctionKey)!), [])
         edit.separator()
         for (label, key, mod, action) in [
             ("찾기…", "f", NSEvent.ModifierFlags.command, NSTextFinder.Action.showFindInterface),
