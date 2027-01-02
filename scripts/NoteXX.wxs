@@ -2,7 +2,8 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="NoteXX" Language="1033" Version="$(var.Version)" Manufacturer="minjjKang" UpgradeCode="4FACCC90-A351-4AA2-AED6-39AA68746A1F">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" Platform="x64"/>
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of NoteXX is installed." Schedule="afterInstallInitialize"/>
+    <!-- Keep the shared Application component installed so Explorer never loses the shortcut targets. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of NoteXX is installed." Schedule="afterInstallExecute"/>
     <MediaTemplate EmbedCab="yes"/>
     <Icon Id="Light.ico" SourceFile="assets\notexx.ico"/>
     <Icon Id="Pro.ico" SourceFile="assets\notexx-pro.ico"/>
@@ -15,6 +16,14 @@
             <Component Id="Application" Guid="7A80BEFA-050C-4882-997C-305EC3D51F5C" Win64="yes">
               <RegistryValue Root="HKCU" Key="Software\NoteXX" Name="InstallPath" Type="string" Value="[INSTALLDIR]" KeyPath="yes"/>
               <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\notexx.exe" Type="string" Value="[#Editor]"/>
+              <RegistryValue Root="HKCU" Key="Software\NoteXX\Capabilities" Name="ApplicationDescription" Type="string" Value="NoteXX text and Markdown editor"/>
+              <RegistryValue Root="HKCU" Key="Software\NoteXX\Capabilities" Name="ApplicationIcon" Type="string" Value="&quot;[#Editor]&quot;,0"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\NoteXX.Text" Type="string" Value="NoteXX Text Document"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\NoteXX.Text\DefaultIcon" Type="string" Value="&quot;[#Editor]&quot;,0"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\NoteXX.Text\shell\open\command" Type="string" Value="&quot;[#Editor]&quot; -- &quot;%1&quot;"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\NoteXX.Markdown" Type="string" Value="NoteXX Markdown Document"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\NoteXX.Markdown\DefaultIcon" Type="string" Value="&quot;[#Editor]&quot;,0"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\NoteXX.Markdown\shell\open\command" Type="string" Value="&quot;[#Editor]&quot; -- &quot;%1&quot;"/>
               <File Id="Editor" Source="$(var.Exe)" Name="NoteXX.exe"/>
               <File Id="Notices" Source="THIRD-PARTY-NOTICES.txt"/>
               <Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="NoteXX Light" Target="[#Editor]" Arguments="--light" WorkingDirectory="INSTALLDIR" Icon="Light.ico">
@@ -25,11 +34,30 @@
               </Shortcut>
               <RemoveFolder Id="RemoveApp" On="uninstall"/>
             </Component>
+            <!-- Seed file type choices once. Repairs and upgrades must preserve deselections. -->
+            <Component Id="FileTypes" Guid="6DB28426-371C-4870-84BB-A100F2A2D86D" Win64="yes" NeverOverwrite="yes">
+              <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="NoteXX" Type="string" Value="Software\NoteXX\Capabilities"/>
+              <RegistryValue Root="HKCU" Key="Software\NoteXX\Capabilities" Name="ApplicationName" Type="string" Value="NoteXX" KeyPath="yes"/>
+              <RegistryValue Root="HKCU" Key="Software\NoteXX\Capabilities\FileAssociations" Name=".txt" Type="string" Value="NoteXX.Text"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\.txt\OpenWithProgids" Name="NoteXX.Text" Type="string" Value=""/>
+              <RegistryValue Root="HKCU" Key="Software\NoteXX\Capabilities\FileAssociations" Name=".log" Type="string" Value="NoteXX.Text"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\.log\OpenWithProgids" Name="NoteXX.Text" Type="string" Value=""/>
+              <RegistryValue Root="HKCU" Key="Software\NoteXX\Capabilities\FileAssociations" Name=".md" Type="string" Value="NoteXX.Markdown"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\.md\OpenWithProgids" Name="NoteXX.Markdown" Type="string" Value=""/>
+              <RegistryValue Root="HKCU" Key="Software\NoteXX\Capabilities\FileAssociations" Name=".markdown" Type="string" Value="NoteXX.Markdown"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\.markdown\OpenWithProgids" Name="NoteXX.Markdown" Type="string" Value=""/>
+              <RegistryValue Root="HKCU" Key="Software\NoteXX\Capabilities\FileAssociations" Name=".mdown" Type="string" Value="NoteXX.Markdown"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\.mdown\OpenWithProgids" Name="NoteXX.Markdown" Type="string" Value=""/>
+              <RegistryValue Root="HKCU" Key="Software\NoteXX\Capabilities\FileAssociations" Name=".mkd" Type="string" Value="NoteXX.Markdown"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\.mkd\OpenWithProgids" Name="NoteXX.Markdown" Type="string" Value=""/>
+              <RegistryValue Root="HKCU" Key="Software\NoteXX\Capabilities\FileAssociations" Name=".mkdn" Type="string" Value="NoteXX.Markdown"/>
+              <RegistryValue Root="HKCU" Key="Software\Classes\.mkdn\OpenWithProgids" Name="NoteXX.Markdown" Type="string" Value=""/>
+            </Component>
           </Directory>
         </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder"/>
     </Directory>
-    <Feature Id="Main" Title="NoteXX" Level="1"><ComponentRef Id="Application"/></Feature>
+    <Feature Id="Main" Title="NoteXX" Level="1"><ComponentRef Id="Application"/><ComponentRef Id="FileTypes"/></Feature>
   </Product>
 </Wix>

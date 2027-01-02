@@ -1116,14 +1116,14 @@ impl Window {
             return;
         }
         if self.view() != View::Preview {
-            self.source().zoom(zoom);
+            self.frame.zoom_editor(self.source(), zoom);
         }
         if self.view() == View::Styled && self.preview_width_twips.get().is_some() {
             self.frame.preview_later();
         }
         if matches!(self.view(), View::Split | View::Preview) && !self.frame.preview.get().is_null()
         {
-            Edit(self.frame.preview.get()).zoom(zoom);
+            self.frame.zoom_editor(Edit(self.frame.preview.get()), zoom);
             // Table tab stops and image sizes depend on the available width in twips.
             if self.preview_width_twips.get().is_some() {
                 self.frame.preview_later();
@@ -1386,7 +1386,26 @@ impl Window {
                 self.save(cmd == Cmd::SaveAs)?;
             }
             Cmd::View(view) => self.set_view(view)?,
-            Cmd::Settings(page) if self.panel() => self.show_settings_page(page),
+            Cmd::Settings(page) if self.panel() => {
+                if page == SettingsPage::Associations && self.frame.screen.borrow().page != page {
+                    let selected = crate::associations::registered()?;
+                    self.frame.screen.borrow_mut().extensions = selected;
+                }
+                self.show_settings_page(page)
+            }
+            Cmd::ToggleExtension(index) => {
+                let mut d = self.frame.screen.borrow_mut();
+                if d.panel && d.page == SettingsPage::Associations {
+                    if let Some(i) = index {
+                        d.extensions[i] = !d.extensions[i];
+                    } else {
+                        let select = d.extensions.contains(&false);
+                        d.extensions.fill(select);
+                    }
+                    drop(d);
+                    self.frame.invalidate();
+                }
+            }
             Cmd::Back if self.frame.screen.borrow().page == SettingsPage::Fonts => {
                 self.show_settings_page(SettingsPage::View)
             }
@@ -1561,6 +1580,24 @@ pub(crate) mod tests {
         assert_eq!(w.source().text().unwrap(), "남길 내용");
     }
 
+    #[test]
+    fn extension_selection_toggles_individually_and_as_a_group() {
+        let _guard = crate::edit::test_ui();
+        let mut w = test_window();
+        w.toggle_panel().unwrap();
+        w.edit_command(Cmd::Settings(SettingsPage::Associations))
+            .unwrap();
+        w.frame.screen.borrow_mut().extensions.fill(false);
+        w.edit_command(Cmd::ToggleExtension(Some(2))).unwrap();
+        assert_eq!(
+            w.frame.screen.borrow().extensions,
+            [false, false, true, false, false, false, false]
+        );
+        w.edit_command(Cmd::ToggleExtension(None)).unwrap();
+        assert!(!w.frame.screen.borrow().extensions.contains(&false));
+        w.edit_command(Cmd::ToggleExtension(None)).unwrap();
+        assert!(!w.frame.screen.borrow().extensions.contains(&true));
+    }
     #[test]
     fn settings_navigation_returns_from_fonts_to_view() {
         let _guard = crate::edit::test_ui();

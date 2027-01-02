@@ -67,16 +67,18 @@ pub enum SettingsPage {
     General,
     View,
     Info,
+    Associations,
     Fonts,
 }
 impl SettingsPage {
-    pub const NAV: [Self; 3] = [Self::General, Self::View, Self::Info];
+    pub const NAV: [Self; 4] = [Self::General, Self::View, Self::Associations, Self::Info];
     pub fn label(self) -> &'static str {
         match self {
             Self::General => "일반",
             Self::View => "보기",
             Self::Info => "정보",
             Self::Fonts => "글꼴",
+            Self::Associations => "파일 연결",
         }
     }
 }
@@ -120,6 +122,8 @@ pub enum Cmd {
     DateFormat,
     Automatic,
     CheckUpdate,
+    ToggleExtension(Option<usize>),
+    FileAssociations,
     Wrap,
     HideMarkdown,
     Alias,

@@ -138,6 +138,7 @@ pub struct Frame {
     pub note_save: crate::event::SaveThrottle,
     pub preview: Cell<HWND>,
     pub wheel: Cell<i32>,
+    zoom_paint: [Cell<HWND>; 2],
     overlay: HWND,
     pub query: HWND,
     pub replacement: HWND,
@@ -303,6 +304,7 @@ impl Frame {
                 note_save: Default::default(),
                 preview: Cell::new(null_mut()),
                 wheel: Cell::new(0),
+                zoom_paint: Default::default(),
                 columns: RefCell::default(),
                 pictures: RefCell::default(),
                 image_drag: RefCell::default(),
@@ -443,6 +445,16 @@ impl Frame {
     }
     pub fn status(&self) {
         self.invalidate_rect(self.layout.borrow().status);
+    }
+    pub fn zoom_editor(&self, ed: Edit, percent: i32) {
+        // Keep the previous frame visible until the next WM_PAINT. Multiple
+        // wheel events can share that paint, independently in each pane.
+        let preview = ed.0 == self.preview.get();
+        self.zoom_paint[preview as usize].set(ed.0);
+        ed.zoom(percent);
+        unsafe {
+            InvalidateRect(ed.0, null(), 0);
+        }
     }
     pub fn titlebar(&self) {
         self.invalidate_rect(self.layout.borrow().title);
@@ -901,6 +913,8 @@ impl Frame {
                             | Cmd::Background
                             | Cmd::Automatic
                             | Cmd::CheckUpdate
+                            | Cmd::ToggleExtension(_)
+                            | Cmd::FileAssociations
                             | Cmd::Alias
                             | Cmd::NoteXXAlias
                             | Cmd::Back
@@ -1164,10 +1178,26 @@ unsafe extern "system" fn editor_proc(
             | WM_CAPTURECHANGED
     ) {
         if let Some(frame) = FRAMES.with(|f| f.borrow().get(&(parent as HWND)).cloned()) {
-            if !(msg == WM_PAINT
+            let column_paint = msg == WM_PAINT
                 && id == 1
-                && frame.columns.try_borrow().is_ok_and(|c| c.count() > 0))
-            {
+                && frame.columns.try_borrow().is_ok_and(|c| c.count() > 0);
+            let pending = &frame.zoom_paint[usize::from(id == 2)];
+            if pending.get() == hwnd {
+                if msg == WM_ERASEBKGND {
+                    return 1;
+                }
+                if msg == WM_PAINT && wp == 0 {
+                    // Column painting already buffers the text and its overlay.
+                    // Pictures are included by the WM_PRINTCLIENT handler.
+                    if !column_paint {
+                        Edit(hwnd).paint_buffered(false, |_| {});
+                        pending.set(null_mut());
+                        return 0;
+                    }
+                    pending.set(null_mut());
+                }
+            }
+            if !column_paint {
                 if let Some(result) = frame.picture_input(Edit(hwnd), msg, wp, lp) {
                     return result;
                 }
@@ -1744,6 +1774,33 @@ mod tests {
             s.px(720),
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
+    }
+
+    #[test]
+    fn wheel_zoom_buffers_both_panes_until_the_next_paint() {
+        let _guard = edit::test_ui();
+        let (_data, mut window) = crate::window::tests::test_pro();
+        window.source().replace(&"확대 축소 abc\r".repeat(100));
+        window.set_view(View::Split).unwrap();
+        let frame = &window.frame;
+        let panes = [frame.editor.get(), frame.preview.get()];
+        unsafe {
+            show_offscreen(frame);
+            for hwnd in panes {
+                assert_ne!(IsWindowVisible(hwnd), 0);
+                UpdateWindow(hwnd);
+            }
+            for zoom in [110, 120, 110, 100] {
+                window.quick_zoom(zoom);
+            }
+            for (hwnd, pending) in panes.into_iter().zip(&frame.zoom_paint) {
+                assert_eq!(pending.get(), hwnd);
+                assert_ne!(GetUpdateRect(hwnd, null_mut(), 0), 0);
+                UpdateWindow(hwnd);
+                assert!(pending.get().is_null());
+                assert_eq!(GetUpdateRect(hwnd, null_mut(), 0), 0);
+            }
+        }
     }
 
     unsafe fn assert_resize_frame(frame: &Frame) {
