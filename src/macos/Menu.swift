@@ -29,6 +29,9 @@ extension App {
         let menu = NSMenu()
         menu.item("Light", #selector(showLight), target: self)
         menu.item("Pro", #selector(showPro), target: self)
+        menu.separator()
+        menu.item("새 스티커 메모", #selector(newSticky), target: self)
+        menu.item("스티커 메모 모두 보기", #selector(showStickies), target: self)
         return menu
     }
 
@@ -50,6 +53,9 @@ extension App {
         let file = bar.group("파일")
         file.item("새 창 또는 새 노트", #selector(newDocument), "n", target: self)
         file.item("새 Light 탭", #selector(newTab), "t", target: self)
+        file.item("새 스티커 메모", #selector(newSticky), "n", [.command, .option], target: self)
+        file.item("스티커 메모 모두 보기", #selector(showStickies), target: self)
+        file.separator()
         file.item("열기 또는 가져오기…", #selector(openDocument), "o", target: self)
         if !App.testing && FileManager.default.fileExists(atPath: session.legacyFile.path) {
             file.item("이전 Light 세션 가져오기…", #selector(importLegacySession(_:)), target: self)

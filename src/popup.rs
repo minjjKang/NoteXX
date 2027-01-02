@@ -37,6 +37,7 @@ fn glyph(c: Cmd) -> &'static str {
         Cmd::Library(Lib::OpenFolder) => "\u{e838}",
         Cmd::Library(Lib::Sidebar) => "\u{e700}",
         Cmd::Detach => "\u{e8a7}",
+        Cmd::NewSticky | Cmd::ShowStickies => "\u{e70b}",
         Cmd::NewWindow => "\u{e78b}",
         Cmd::Open => "\u{e838}",
         Cmd::Save => "\u{e74e}",

@@ -45,6 +45,12 @@ final class App: NSObject, NSApplicationDelegate {
         let updates = Updates()
     #endif
     lazy var session = LightSession(folder: dataFolder)
+    lazy var stickyArchive = EncryptedArchive<StickyState>(
+        directory: dataFolder.appendingPathComponent("Stickies", isDirectory: true))
+    var stickies: [StickyWindow] = []
+    var stickyTimer: Timer?
+    var stickyDirty = false
+    var stickyReadError: Error?
     var pendingFiles: [URL] = []
     var launched = false
     var quitting = false
@@ -86,6 +92,7 @@ final class App: NSObject, NSApplicationDelegate {
                 empty.status.stringValue = "파일 메뉴에서 이전 Light 세션 가져오기"
             }
         }
+        restoreStickies()
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -95,7 +102,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag && editors.isEmpty {
+        if editors.isEmpty {
             restoreLight()
             if editors.isEmpty { light() }
         }
@@ -107,6 +114,7 @@ final class App: NSObject, NSApplicationDelegate {
         if editors.contains(where: { !$0.pro }) && !checkpoint() {
             for editor in editors where !editor.pro && !editor.canClose() { return .terminateCancel }
         }
+        if stickyDirty && !saveStickies() { return .terminateCancel }
         quitting = true
         return .terminateNow
     }

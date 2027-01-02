@@ -1,0 +1,241 @@
+import AppKit
+
+struct StickyState: Codable {
+    var text = ""
+    var frame: NSRect
+    var color = 0
+    var pinned = false
+    var hidden = false
+
+    static func fit(_ frame: NSRect, in area: NSRect) -> NSRect {
+        let width = min(max(frame.width, 240), area.width)
+        let height = min(max(frame.height, 150), area.height)
+        return NSRect(
+            x: min(max(frame.minX, area.minX), area.maxX - width),
+            y: min(max(frame.minY, area.minY), area.maxY - height),
+            width: width, height: height)
+    }
+}
+
+final class StickyWindow: NSWindowController, NSWindowDelegate, NSTextViewDelegate {
+    private static let colors: [(String, Int)] = [
+        ("노랑", 0xfff2b5), ("분홍", 0xffdce5), ("민트", 0xd3f4df),
+        ("하늘", 0xd7ecff), ("보라", 0xe9dfff),
+    ]
+    unowned let app: App
+    let textView = NSTextView()
+    private let pin = NSButton()
+    private var state: StickyState
+
+    init(app: App, state: StickyState) {
+        self.app = app
+        self.state = state
+        let window = NSWindow(
+            contentRect: state.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false)
+        super.init(window: window)
+        window.title = "스티커 메모"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.tabbingMode = .disallowed
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        window.minSize = NSSize(width: 240, height: 150)
+        window.setFrame(state.frame, display: false)
+        fitToScreen()
+
+        let buttons = NSStackView()
+        buttons.spacing = 5
+        for (button, icon, label, target, action) in [
+            (NSButton(), "plus", "새 스티커 메모", app as AnyObject, #selector(App.newSticky)),
+            (pin, "pin", "항상 위", self, #selector(togglePin)),
+            (NSButton(), "ellipsis.circle", "메모 옵션", self, #selector(options)),
+        ] {
+            button.image = NSImage(systemSymbolName: icon, accessibilityDescription: label)
+            button.toolTip = label
+            button.target = target
+            button.action = action
+            button.isBordered = false
+            button.widthAnchor.constraint(equalToConstant: 24).isActive = true
+            buttons.addArrangedSubview(button)
+        }
+        let accessory = NSTitlebarAccessoryViewController()
+        buttons.frame = NSRect(x: 0, y: 0, width: 90, height: 24)
+        accessory.view = buttons
+        accessory.layoutAttribute = .right
+        window.addTitlebarAccessoryViewController(accessory)
+
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        window.contentView = scroll
+        textView.frame = scroll.contentView.bounds
+        textView.autoresizingMask = [.width]
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainerInset = NSSize(width: 10, height: 10)
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.drawsBackground = false
+        textView.font = .systemFont(ofSize: 16)
+        textView.string = state.text
+        scroll.documentView = textView
+        window.initialFirstResponder = textView
+        applyStyle()
+        textView.delegate = self
+        window.delegate = self
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    func snapshot() -> StickyState {
+        var result = state
+        result.text = textView.string
+        if let window { result.frame = window.frame }
+        return result
+    }
+
+    private func fitToScreen() {
+        guard let window, let area = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        window.setFrame(StickyState.fit(window.frame, in: area), display: false)
+    }
+
+    func reveal(restore: Bool = false) {
+        if restore && state.hidden { return }
+        state.hidden = false
+        fitToScreen()
+        if App.testing { return }
+        if restore {
+            window?.orderFront(nil)
+        } else {
+            if let window, window.isMiniaturized { window.deminiaturize(nil) }
+            showWindow(nil)
+        }
+    }
+
+    private func applyStyle() {
+        if !Self.colors.indices.contains(state.color) { state.color = 0 }
+        let rgb = Self.colors[state.color].1
+        window?.backgroundColor = NSColor(
+            srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
+            blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        window?.level = state.pinned ? .floating : .normal
+        pin.image = NSImage(
+            systemSymbolName: state.pinned ? "pin.fill" : "pin", accessibilityDescription: "항상 위")
+        pin.toolTip = state.pinned ? "항상 위 해제" : "항상 위"
+    }
+
+    @objc func togglePin(_ sender: Any?) {
+        state.pinned.toggle()
+        applyStyle()
+        app.scheduleStickies()
+    }
+
+    @objc private func options(_ sender: NSButton) {
+        let menu = NSMenu()
+        for (i, color) in Self.colors.enumerated() {
+            let item = menu.item(color.0, #selector(changeColor), tag: i, target: self)
+            item.state = state.color == i ? .on : .off
+        }
+        menu.separator()
+        menu.item("스티커 메모 모두 보기", #selector(App.showStickies), target: app)
+        menu.item("메모 삭제…", #selector(deleteSticky), target: self)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
+    }
+
+    @objc func changeColor(_ sender: NSMenuItem) {
+        state.color = sender.tag
+        applyStyle()
+        app.scheduleStickies()
+    }
+
+    @objc private func deleteSticky(_ sender: Any?) {
+        let alert = NSAlert()
+        alert.messageText = "이 스티커 메모를 삭제할까요?"
+        alert.informativeText = "삭제한 메모는 복구할 수 없습니다."
+        alert.addButton(withTitle: "취소").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "삭제").hasDestructiveAction = true
+        if alert.runModal() == .alertSecondButtonReturn { app.removeSticky(self) }
+    }
+
+    @objc func closeTab(_ sender: Any?) { window?.performClose(sender) }
+    @objc func saveDocument(_ sender: Any?) { _ = app.saveStickies() }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        state.hidden = true
+        if app.saveStickies() { sender.orderOut(nil) } else { state.hidden = false }
+        return false
+    }
+
+    func windowDidBecomeMain(_ notification: Notification) {
+        app.proMenuItems.forEach { $0.isHidden = true }
+    }
+
+    func textDidChange(_ notification: Notification) { app.scheduleStickies() }
+    func windowDidMove(_ notification: Notification) { app.scheduleStickies() }
+    func windowDidResize(_ notification: Notification) { app.scheduleStickies() }
+}
+
+extension App {
+    func restoreStickies() {
+        do {
+            stickies = try stickyArchive.read().map { StickyWindow(app: self, state: $0) }
+            for note in stickies { note.reveal(restore: true) }
+        } catch {
+            let failure = EditorError(
+                message: "스티커 메모를 열 수 없어 기존 파일을 그대로 보관합니다.\n\(error.localizedDescription)")
+            stickyReadError = failure
+            showError(failure)
+        }
+    }
+
+    @objc func newSticky(_ sender: Any?) {
+        if let stickyReadError { showError(stickyReadError); return }
+        if !App.testing { NSApp.activate(ignoringOtherApps: true) }
+        let area = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
+        let offset = CGFloat(stickies.count % 8) * 24
+        let frame = NSRect(x: area.maxX - 344 - offset, y: area.maxY - 304 - offset, width: 320, height: 280)
+        let note = StickyWindow(app: self, state: StickyState(frame: frame))
+        stickies.append(note)
+        note.reveal()
+        scheduleStickies()
+    }
+
+    @objc func showStickies(_ sender: Any?) {
+        guard !stickies.isEmpty else { newSticky(sender); return }
+        if !App.testing { NSApp.activate(ignoringOtherApps: true) }
+        for note in stickies { note.reveal() }
+        scheduleStickies()
+    }
+
+    func scheduleStickies() {
+        stickyDirty = true
+        guard stickyTimer == nil && !quitting else { return }
+        stickyTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { [weak self] _ in
+            _ = self?.saveStickies()
+        }
+    }
+
+    func removeSticky(_ note: StickyWindow) {
+        guard saveStickies(excluding: note) else { return }
+        stickies.removeAll { $0 === note }
+        note.close()
+    }
+
+    func saveStickies(excluding deleted: StickyWindow? = nil) -> Bool {
+        stickyTimer?.invalidate()
+        stickyTimer = nil
+        do {
+            if let stickyReadError { throw stickyReadError }
+            try stickyArchive.store(stickies.filter { $0 !== deleted }.map { $0.snapshot() })
+            stickyDirty = false
+            return true
+        } catch {
+            stickyDirty = true
+            showError(EditorError(message: "스티커 메모를 저장하지 못했습니다.\n\(error.localizedDescription)"))
+            return false
+        }
+    }
+}

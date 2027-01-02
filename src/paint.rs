@@ -14,7 +14,7 @@ use windows_sys::Win32::{
     Foundation::HWND, Graphics::Gdi::*, UI::Input::KeyboardAndMouse::GetFocus,
 };
 
-const fn rgb(value: u32) -> u32 {
+pub(crate) const fn rgb(value: u32) -> u32 {
     value.swap_bytes() >> 8
 }
 #[derive(Clone, Copy)]

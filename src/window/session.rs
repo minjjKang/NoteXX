@@ -34,7 +34,7 @@ pub fn path() -> io::Result<PathBuf> {
     .join("session.dat"))
 }
 
-fn protect(bytes: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
+pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: bytes.len().try_into().map_err(|_| invalid())?,
         pbData: bytes.as_ptr().cast_mut(),

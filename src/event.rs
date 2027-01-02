@@ -41,6 +41,7 @@ impl SaveThrottle {
 
 pub enum Event {
     Command(Cmd),
+    Sticky(crate::sticky::Action),
     Launch(Launch),
     Files(Vec<PathBuf>),
     Activated,

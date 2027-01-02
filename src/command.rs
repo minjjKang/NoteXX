@@ -84,6 +84,8 @@ impl SettingsPage {
 pub enum Cmd {
     New,
     NewWindow,
+    NewSticky,
+    ShowStickies,
     OpenPro,
     CopyToPro,
     Library(LibraryCmd),

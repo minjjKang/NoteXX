@@ -33,6 +33,8 @@ mod settings;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]
+mod sticky;
+#[cfg(windows)]
 mod update;
 #[cfg(windows)]
 mod window;
