@@ -51,6 +51,38 @@ final class SourceView: NSTextView {
     }
 }
 
+extension PreviewView {
+    // Keep the underlying text and link for copying and hit testing.
+    func drawTaskMarkers(in dirtyRect: NSRect) {
+        guard let layoutManager, let textContainer, let textStorage else { return }
+        let origin = textContainerOrigin
+        let glyphs = layoutManager.glyphRange(
+            forBoundingRect: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y), in: textContainer)
+        let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let emptyBox = NSImage(systemSymbolName: "square", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(paletteColors: [.secondaryLabelColor]))
+        let filledBox = NSImage(systemSymbolName: "checkmark.square.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(paletteColors: [.white, .controlAccentColor]))
+        textStorage.enumerateAttribute(.link, in: characters) { link, range, _ in
+            guard link is NSNumber,
+                let font = textStorage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
+            else { return }
+            let checked = textStorage.mutableString.character(at: range.location) == 0x2611
+            let symbol = checked ? filledBox : emptyBox
+            let glyph = layoutManager.glyphIndexForCharacter(at: range.location)
+            let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let baseline = layoutManager.location(forGlyphAt: glyph)
+            let side = font.pointSize
+            let rect = NSRect(
+                x: origin.x + line.minX + baseline.x,
+                y: origin.y + line.minY + baseline.y - (side + font.capHeight) / 2 - side * 0.1,
+                width: side * 1.1, height: side)
+            symbol?.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true,
+                hints: nil)
+        }
+    }
+}
+
 extension EditorWindow {
     @objc func modeChanged(_ sender: NSSegmentedControl) {
         mode = sender.selectedSegment
@@ -120,7 +152,9 @@ extension EditorWindow {
                 let range = string.paragraphRange(for: NSRange(location: offset, length: 0))
                 let marker = string.range(of: task.checked ? "☑" : "☐", options: [], range: range)
                 if marker.location != NSNotFound {
-                    rich.addAttribute(.link, value: NSNumber(value: task.offset), range: marker)
+                    rich.addAttributes(
+                        [.link: NSNumber(value: task.offset), .foregroundColor: NSColor.clear,
+                         .font: NSFont.systemFont(ofSize: font.pointSize)], range: marker)
                 }
             }
             preview.insertImages(rendered.images, in: rich)

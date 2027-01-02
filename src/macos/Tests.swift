@@ -317,10 +317,16 @@
                 try expect(pro.path?.hasSuffix("작업 일지.md") == true)
                 let check = (pro.preview.string as NSString).range(of: "☐")
                 try expect(check.location != NSNotFound)
+                let markerColor = try require(
+                    pro.preview.textStorage?.attribute(.foregroundColor, at: check.location, effectiveRange: nil)
+                        as? NSColor)
+                try expect(markerColor.alphaComponent == 0 && pro.preview.linkTextAttributes?.isEmpty == true)
                 let taskLink = try require(
                     pro.preview.textStorage?.attribute(.link, at: check.location, effectiveRange: nil))
                 _ = pro.textView(pro.preview, clickedOnLink: taskLink, at: check.location)
                 try expect(pro.source.string.contains("[x]") && pro.commitNote())
+                pro.render()
+                try expect((pro.preview.string as NSString).character(at: check.location) == 0x2611)
                 let previous = pro.path
                 try pro.load("newBook", ["name": "보관", "child": true])
                 try expect(pro.path == nil)

@@ -154,6 +154,7 @@ final class PreviewView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        drawTaskMarkers(in: dirtyRect)
         for picture in pictures where picture.link.offset != nil {
             var rect = frame(of: picture)
             if let drag, drag.picture.location == picture.location {

@@ -56,6 +56,7 @@ extension EditorWindow {
         source.registerForDraggedTypes([.fileURL])
         preview.isEditable = false
         preview.isRichText = true
+        preview.linkTextAttributes = [:]
         preview.isHorizontallyResizable = false
         panes.orientation = .horizontal
         panes.alignment = .height
