@@ -34,7 +34,7 @@ use crate::{
     markdown::Mark,
     popup::Popup,
 };
-pub use content::prompt;
+pub use content::{date_format, prompt};
 pub use files::{open, save_as};
 use std::io;
 use windows_sys::{
@@ -276,12 +276,19 @@ pub fn tab(hwnd: HWND, pt: POINT, dark: bool, can_detach: bool) -> Option<Cmd> {
     m.show(hwnd, pt, false, dark)
 }
 
+fn sticky_items(m: &mut Popup) {
+    m.sep();
+    m.item("새 스티커 메모\tCtrl+Alt+N", Cmd::NewSticky);
+    m.item("스티커 메모 모두 보기", Cmd::ShowStickies);
+    m.sep();
+}
+
 pub fn tray(hwnd: HWND, dark: bool) -> Option<Cmd> {
     let mut m = Popup::new();
     m.item("NoteXX 열기", Cmd::Reopen);
     m.item("새 Light 창", Cmd::NewWindow);
     m.item("Pro 열기", Cmd::OpenPro);
-    m.sep();
+    sticky_items(&mut m);
     m.item("완전히 종료", Cmd::Quit);
     let mut pt = POINT::default();
     unsafe {
@@ -323,7 +330,7 @@ pub fn menu(
                 m.item("저장(&S)\tCtrl+S", Cmd::Save);
                 m.item("사본 내보내기(&A)...\tCtrl+Shift+S", Cmd::SaveAs);
             }
-            m.sep();
+            sticky_items(&mut m);
             m.item("새 Light 창\tCtrl+Shift+O", Cmd::NewWindow);
             m.item("Pro 창 닫기(&W)\tCtrl+W", Cmd::CloseWindow);
         }
@@ -337,7 +344,7 @@ pub fn menu(
             m.sep();
             m.item("저장(&S)\tCtrl+S", Cmd::Save);
             m.item("다른 이름으로 저장(&A)...\tCtrl+Shift+S", Cmd::SaveAs);
-            m.sep();
+            sticky_items(&mut m);
             m.item("Pro 열기\tCtrl+Shift+O", Cmd::OpenPro);
             m.item("Pro에 노트로 복사", Cmd::CopyToPro);
             m.sep();
@@ -356,6 +363,8 @@ pub fn menu(
                     d.pro.is_some(),
                     crate::frame::has_selection(hwnd, ed),
                 );
+                m.sep();
+                m.option("시간/날짜\tF5", Cmd::InsertDateTime, false, !readonly);
                 m.sep();
                 m.item("찾기(&F)...\tCtrl+F", Cmd::Search(Search::Find));
                 m.item("바꾸기(&H)...\tCtrl+H", Cmd::Search(Search::Replace));
@@ -567,7 +576,7 @@ pub fn menu(
                     m.sep();
                     m.item("폴더 열기", Cmd::Library(Lib::OpenFolder));
                     m.item("휴지통 폴더 열기", Cmd::Library(Lib::OpenTrash));
-                    m.item("새로 고침\tF5", Cmd::Library(Lib::Refresh));
+                    m.item("새로 고침\tCtrl+R", Cmd::Library(Lib::Refresh));
                     m.sep();
                     m.option(
                         "빈 노트북 삭제...",

@@ -8,6 +8,7 @@ mod app;
 mod associations;
 #[cfg(windows)]
 mod command;
+mod date_time;
 #[cfg(windows)]
 mod dialog;
 mod document;
@@ -34,6 +35,8 @@ mod popup;
 mod settings;
 #[cfg(windows)]
 mod shell;
+#[cfg(windows)]
+mod sticky;
 #[cfg(windows)]
 mod update;
 #[cfg(windows)]

@@ -562,6 +562,11 @@ impl Canvas<'_> {
                     "자동 줄 바꿈",
                     "긴 줄을 창 너비에 맞춰 표시합니다.",
                 ),
+                Cmd::DateFormat => (
+                    "\u{e787}",
+                    "시간/날짜 형식",
+                    "F5로 삽입할 형식을 변경합니다.",
+                ),
                 Cmd::Background => (
                     "\u{e916}",
                     "백그라운드에서 실행",
@@ -597,7 +602,8 @@ impl Canvas<'_> {
                 ),
                 _ => unreachable!(),
             };
-            let action = matches!(cmd, Cmd::Settings(_)) || d.switch(cmd).is_some();
+            let action =
+                matches!(cmd, Cmd::Settings(_) | Cmd::DateFormat) || d.switch(cmd).is_some();
             let hot = action && (ui.hover == Some(cmd) || ui.focus == Some(cmd));
             let bg = if action && ui.pressed == Some(cmd) {
                 c.pressed
@@ -626,9 +632,16 @@ impl Canvas<'_> {
                     );
                     a.x - p(14)
                 }
-                Cmd::Settings(_) => {
-                    let font = d.target_view().font;
-                    let label = format!("{}  ·  {} pt", font.name(), font.size);
+                Cmd::Settings(_) | Cmd::DateFormat => {
+                    let label = if cmd == Cmd::DateFormat {
+                        match d.settings.date_format() {
+                            "" => "시스템 기본값".to_owned(),
+                            pattern => pattern.to_owned(),
+                        }
+                    } else {
+                        let font = d.target_view().font;
+                        format!("{}  ·  {} pt", font.name(), font.size)
+                    };
                     let width = p(192).min(r.w / 2);
                     self.text(
                         Rect::new(r.right() - p(46) - width, r.y, width, r.h),
@@ -805,6 +818,7 @@ impl Canvas<'_> {
                 cmd,
                 Cmd::Tab(_)
                     | Cmd::Wrap
+                    | Cmd::DateFormat
                     | Cmd::Background
                     | Cmd::Automatic
                     | Cmd::Alias

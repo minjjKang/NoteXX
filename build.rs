@@ -128,4 +128,18 @@ fn build_macos() {
     );
     println!("cargo:rustc-link-search=native={}", libs.display());
     println!("cargo:rustc-link-arg={}", out.display());
+    // Optimized SwiftUI views emit OS availability checks after Rust's runtime libraries.
+    let resources = Command::new("xcrun")
+        .args(["clang", "--print-resource-dir"])
+        .output()
+        .unwrap();
+    assert!(
+        resources.status.success(),
+        "Cannot locate the Clang runtime"
+    );
+    let root = String::from_utf8(resources.stdout).unwrap();
+    println!(
+        "cargo:rustc-link-arg={}/lib/darwin/libclang_rt.osx.a",
+        root.trim()
+    );
 }

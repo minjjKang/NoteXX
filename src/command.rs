@@ -91,6 +91,8 @@ impl SettingsPage {
 pub enum Cmd {
     New,
     NewWindow,
+    NewSticky,
+    ShowStickies,
     OpenPro,
     CopyToPro,
     Library(LibraryCmd),
@@ -122,6 +124,7 @@ pub enum Cmd {
     FontReset,
     Choice(usize),
     Background,
+    DateFormat,
     Automatic,
     CheckUpdate,
     ToggleExtension(Option<usize>),
@@ -147,6 +150,7 @@ pub enum Cmd {
     Copy,
     Paste,
     SelectAll,
+    InsertDateTime,
     Delete,
     Divider,
     BooksDivider,
@@ -200,6 +204,7 @@ impl Cmd {
                 | Copy
                 | Paste
                 | SelectAll
+                | InsertDateTime
                 | Delete
                 | Undo
                 | Redo
@@ -271,7 +276,7 @@ impl Cmd {
             Library(LibraryCmd::RenameNote) => "노트 제목 변경 (F2)",
             Library(LibraryCmd::Filter) => "제목 및 본문 검색 (Ctrl+Shift+F)",
             Library(LibraryCmd::ClearFilter) => "검색 지우기 (Esc)",
-            Library(LibraryCmd::Refresh) => "노트북 새로 고침 (F5)",
+            Library(LibraryCmd::Refresh) => "노트북 새로 고침 (Ctrl+R)",
             Library(LibraryCmd::OpenFolder) => "현재 노트북 폴더 열기",
             Library(LibraryCmd::StackLists) => "노트북과 노트를 한 열로 표시",
             Library(LibraryCmd::Sidebar) => "노트북과 노트 목록 표시/숨기기",
@@ -295,6 +300,7 @@ impl Cmd {
             FontStyle => "글꼴 스타일",
             FontStep(1) => "글꼴 크게",
             FontStep(_) => "글꼴 작게",
+            DateFormat => "시간/날짜 형식 (F5)",
             Automatic => "자동 업데이트",
             CheckUpdate => "업데이트 확인",
             FontReset => "글꼴 기본값 복원",

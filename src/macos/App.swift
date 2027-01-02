@@ -44,7 +44,15 @@ final class App: NSObject, NSApplicationDelegate {
     #if SPARKLE
         let updates = Updates()
     #endif
+    lazy var preferences = Preferences(app: self)
+    lazy var settingsWindow = SettingsWindow(preferences: preferences)
     lazy var session = LightSession(folder: dataFolder)
+    lazy var stickyArchive = EncryptedArchive<StickyState>(
+        directory: dataFolder.appendingPathComponent("Stickies", isDirectory: true))
+    var stickies: [StickyWindow] = []
+    var stickyTimer: Timer?
+    var stickyDirty = false
+    var stickyReadError: Error?
     var pendingFiles: [URL] = []
     var launched = false
     var quitting = false
@@ -58,6 +66,7 @@ final class App: NSObject, NSApplicationDelegate {
         #if SPARKLE
             updates.start()
         #endif
+        preferences.applyAppearance()
         var pro = false
         var options = true
         var files = pendingFiles
@@ -86,6 +95,7 @@ final class App: NSObject, NSApplicationDelegate {
                 empty.status.stringValue = "파일 메뉴에서 이전 Light 세션 가져오기"
             }
         }
+        restoreStickies()
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -95,7 +105,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag && editors.isEmpty {
+        if editors.isEmpty {
             restoreLight()
             if editors.isEmpty { light() }
         }
@@ -107,6 +117,7 @@ final class App: NSObject, NSApplicationDelegate {
         if editors.contains(where: { !$0.pro }) && !checkpoint() {
             for editor in editors where !editor.pro && !editor.canClose() { return .terminateCancel }
         }
+        if stickyDirty && !saveStickies() { return .terminateCancel }
         quitting = true
         return .terminateNow
     }
@@ -185,7 +196,12 @@ final class App: NSObject, NSApplicationDelegate {
 
     @objc func showPro(_ sender: Any?) {
         if !App.testing { NSApp.activate(ignoringOtherApps: true) }
-        openPro()
+        switchToPro(from: active)
+    }
+
+    func switchToPro(from current: EditorWindow?) {
+        guard openPro() != nil else { return }
+        if let current, current.isBlank { current.close() }
     }
 
     @objc func switchMode(_ sender: Any?) {

@@ -24,11 +24,22 @@ extension NSMenu {
     func separator() { addItem(.separator()) }
 }
 
+extension EditorWindow {
+    static let noteTitles = [
+        "새 노트북…", "하위 노트북 추가…", "노트북 이름 변경…", "빈 노트북 삭제…",
+        "제목 및 본문 검색", "노트 제목 변경", "노트 이동…", "휴지통으로 이동…",
+        "노트북 폴더 열기", "휴지통 폴더 열기", "새로 고침",
+    ]
+}
+
 extension App {
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
         menu.item("Light", #selector(showLight), target: self)
         menu.item("Pro", #selector(showPro), target: self)
+        menu.separator()
+        menu.item("새 스티커 메모", #selector(newSticky), target: self)
+        menu.item("스티커 메모 모두 보기", #selector(showStickies), target: self)
         return menu
     }
 
@@ -41,6 +52,8 @@ extension App {
             updates.addMenuItems(to: app)
         #endif
         app.separator()
+        app.item("설정…", #selector(showSettings(_:)), ",", target: self)
+        app.separator()
         app.item("NoteXX 가리기", #selector(NSApplication.hide(_:)), "h")
         app.item("다른 앱 가리기", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
         app.item("모두 보기", #selector(NSApplication.unhideAllApplications(_:)))
@@ -50,6 +63,9 @@ extension App {
         let file = bar.group("파일")
         file.item("새 창 또는 새 노트", #selector(newDocument), "n", target: self)
         file.item("새 Light 탭", #selector(newTab), "t", target: self)
+        file.item("새 스티커 메모", #selector(newSticky), "n", [.command, .option], target: self)
+        file.item("스티커 메모 모두 보기", #selector(showStickies), target: self)
+        file.separator()
         file.item("열기 또는 가져오기…", #selector(openDocument), "o", target: self)
         if !App.testing && FileManager.default.fileExists(atPath: session.legacyFile.path) {
             file.item("이전 Light 세션 가져오기…", #selector(importLegacySession(_:)), target: self)
@@ -70,6 +86,7 @@ extension App {
         edit.item("복사", #selector(NSText.copy(_:)), "c")
         edit.item("붙여넣기", #selector(NSText.paste(_:)), "v")
         edit.item("모두 선택", #selector(NSText.selectAll(_:)), "a")
+        edit.item("시간/날짜", #selector(SourceView.insertDateTime(_:)), String(UnicodeScalar(NSF5FunctionKey)!), [])
         edit.separator()
         for (label, key, mod, action) in [
             ("찾기…", "f", NSEvent.ModifierFlags.command, NSTextFinder.Action.showFindInterface),
@@ -81,11 +98,7 @@ extension App {
         }
 
         let notes = bar.group("노트")
-        for (i, label) in [
-            "새 노트북…", "하위 노트북 추가…", "노트북 이름 변경…", "빈 노트북 삭제…",
-            "제목 및 본문 검색", "노트 제목 변경", "노트 이동…", "휴지통으로 이동…",
-            "노트북 폴더 열기", "휴지통 폴더 열기", "새로 고침",
-        ].enumerated() {
+        for (i, label) in EditorWindow.noteTitles.enumerated() {
             if [4, 8].contains(i) { notes.separator() }
             let key = [0: "n", 4: "f", 6: "m", 10: "r"][i] ?? ""
             notes.item(label, #selector(EditorWindow.noteCommand), key, i == 10 ? .command : shift, tag: i)

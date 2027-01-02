@@ -31,6 +31,20 @@ pub fn run() {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Request {
+    FormatDate {
+        parts: [u16; 6],
+    },
+    PublishSticky {
+        path: PathBuf,
+        stem: Option<String>,
+        previous: String,
+        delete: bool,
+    },
+    RefreshStickies {
+        stems: Vec<String>,
+        query: String,
+        dirty: bool,
+    },
     Snapshot,
     Restore {
         metadata: String,
@@ -202,6 +216,24 @@ impl Editor {
 
     fn request(&mut self, request: Request, text: &str) -> io::Result<Value> {
         match request {
+            Request::FormatDate { parts } => crate::date_time::render(text, parts)
+                .map(|text| json!({"text":text}))
+                .map_err(io::Error::other),
+            Request::PublishSticky {
+                path,
+                stem,
+                previous,
+                delete,
+            } => {
+                let stem = notebook::stickies::publish(
+                    &path,
+                    stem.as_deref(),
+                    &paragraphs(&previous),
+                    &paragraphs(text),
+                    delete,
+                )?;
+                Ok(json!({"stem":stem}))
+            }
             Request::Snapshot => {
                 let metadata = serde_json::to_string(&(&self.format, &self.file))?;
                 Ok(json!({"metadata":metadata}))
@@ -279,6 +311,19 @@ impl Editor {
             Request::Remember { view } => {
                 lib.remember(view, lib.navigation)?;
                 return Ok(json!({}));
+            }
+            Request::RefreshStickies {
+                stems,
+                query,
+                dirty,
+            } => {
+                let reload = lib.update_stickies(&stems, dirty)?;
+                lib.search(&query, dirty.then_some(text));
+                if reload {
+                    let position = lib.selected;
+                    return Ok(json!({"document":self.select(position, false)?}));
+                }
+                return Ok(json!({"catalogue":catalogue(lib)}));
             }
             Request::Search { name } => {
                 lib.search(&name, Some(text));
@@ -374,7 +419,13 @@ fn catalogue(lib: &Library) -> Value {
             })
         })
         .collect();
-    json!({"books":books,"notes":notes,"book":lib.selected.book,
+    let can_remove_book = books.len() > 1
+        && lib.book().notes.is_empty()
+        && !lib
+            .books
+            .iter()
+            .any(|b| Path::new(&b.name).parent() == Some(Path::new(&lib.book().name)));
+    json!({"canRemoveBook":can_remove_book,"books":books,"notes":notes,"book":lib.selected.book,
         "note":lib.visible.iter().position(|&p|p==lib.selected),
         "folder":lib.folder(),"leaf":lib.book().leaf(),
         "title":lib.note_at(lib.selected).map(|n|n.explicit_title())})

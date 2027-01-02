@@ -42,6 +42,7 @@ fn glyph(c: Cmd) -> &'static str {
         Cmd::Library(Lib::OpenFolder) => "\u{e838}",
         Cmd::Library(Lib::Sidebar) => "\u{e700}",
         Cmd::Detach => "\u{e8a7}",
+        Cmd::NewSticky | Cmd::ShowStickies => "\u{e70b}",
         Cmd::NewWindow => "\u{e78b}",
         Cmd::Open => "\u{e838}",
         Cmd::Save => "\u{e74e}",
@@ -156,6 +157,7 @@ impl Popup {
             VK_DELETE => label.push_str("Del"),
             VK_F3 => label.push_str("F3"),
             VK_F4 => label.push_str("F4"),
+            VK_F5 => label.push_str("F5"),
             _ => return None,
         }
         self.rows

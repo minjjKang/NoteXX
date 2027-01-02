@@ -4,6 +4,7 @@ struct Catalogue: Decodable {
     let books: [String]
     let notes: [String]
     let book: Int
+    let canRemoveBook: Bool
     let note: Int?
     let title: String?
     let leaf: String

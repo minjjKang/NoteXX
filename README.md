@@ -4,9 +4,21 @@ Windows 11 x64와 macOS용 한국어 텍스트·Markdown 편집기입니다. **L
 
 두 운영체제 모두 Pro에서 노트북, 노트, 편집기를 기본 3열로 표시합니다. **보기 → 노트북과 노트를 한 열로 표시**를 선택하면 두 목록을 위아래로 배치합니다. 경계선을 끌어 조절한 크기는 배치별로 저장합니다.
 
+## 바탕화면 스티커 메모
+
+Light와 Pro 모두 **파일 → 새 스티커 메모**로 독립된 메모 창을 엽니다. Mac에서는 **⌘⌥N**, Windows에서는 **Ctrl+Alt+N**을 누르세요. 창마다 색상을 고르고 **항상 위**를 켤 수 있습니다.
+
+내용을 입력하면 **Pro → 스티커 메모** 노트북에 메모별로 Markdown 파일이 자동 저장됩니다. 창을 닫은 메모도 첫 줄과 본문으로 검색할 수 있습니다. 이전 버전의 메모도 처음 실행할 때 함께 보관합니다.
+
+편집기 창을 닫아도 메모는 남습니다. 메모 창을 닫으면 숨겨집니다. **파일 → 스티커 메모 모두 보기**는 내용이 있는 메모만 다시 엽니다. NoteXX를 종료하면 메모 창도 닫히며 다음 실행 때 열려 있던 메모의 내용과 위치, 크기가 복원됩니다. 각 기기에 자동 저장되며 기기 간 동기화는 지원하지 않습니다.
+
 ## macOS에서 사용하기
 
-macOS 13 이상에서 Xcode Command Line Tools와 Rust 1.85 이상이 필요합니다. 프로젝트 루트에서 다음과 같이 실행합니다. 실행 중인 NoteXX가 있다면 작업을 저장하고 ⌘Q로 종료하세요.
+macOS 13 이상에서 Apple Silicon은 `arm64`, Intel은 `x86_64`용 DMG를 엽니다. **NoteXX**를 옆의 **Applications(응용 프로그램)** 폴더로 끌어다 놓고 디스크를 추출한 다음 응용 프로그램에서 NoteXX를 실행하세요. 기존 앱을 교체할 때는 먼저 작업을 저장하고 ⌘Q로 종료하세요.
+
+### Mac에서 직접 빌드하기
+
+Xcode Command Line Tools와 Rust 1.85 이상이 필요합니다. 프로젝트 루트에서 다음과 같이 실행합니다. 실행 중인 NoteXX가 있다면 작업을 저장하고 ⌘Q로 종료하세요.
 
 ```sh
 ./scripts/build-macos.sh --check --install
@@ -14,6 +26,7 @@ open /Applications/NoteXX.app
 ```
 
 - `--check`는 Rust 서식, Clippy, 단위 테스트를 검사하고 창을 화면에 표시하지 않고 AppKit 편집과 자동 저장, 세션 복구, 이미지 크기 조절을 테스트합니다. 임시 폴더에 복구 키를 생성하고 테스트 전용 클립보드를 사용합니다. 실제 키체인에는 접근하지 않습니다.
+- `./scripts/build-macos.sh --dmg`는 Sparkle 서명 키 없이 설치용 `dist/NoteXX-<버전>-macos-<아키텍처>.dmg`를 만듭니다.
 - 기본 출력은 `dist/NoteXX.app`입니다. 현재 Mac의 프로세서용으로 빌드하고 로컬 서명합니다. `--install`은 앱을 `/Applications`에 복사합니다. 실행할 때 Rust나 별도 런타임은 필요하지 않습니다.
 - **⌘⇧O**로 Light와 Pro를 전환합니다. Light는 일반 텍스트 탭과 암호화한 세션 복구를 지원합니다. Pro에서 **⌘⇧P**로 원문과 미리 보기를 나란히 열고 클립보드 이미지를 붙여넣거나 크기를 조절합니다. [Mac 사용법](docs/macos.md)은 앱의 **도움말 → NoteXX 사용법**에서도 읽을 수 있습니다.
 - Mac 앱의 자동 업데이트에는 [Sparkle](https://sparkle-project.org/documentation/)을 사용합니다. 첫 빌드에서 공식 배포 파일을 내려받아 SHA-256과 코드 서명을 확인합니다. Sparkle 라이선스는 앱의 Resources 폴더에 포함됩니다. Cargo만으로 빌드한 개발용 실행 파일에는 업데이트 기능이 없습니다.
@@ -21,9 +34,9 @@ open /Applications/NoteXX.app
 
 ### Mac 업데이트 배포
 
-버전을 올리고 `./scripts/build-macos.sh --check --package`를 실행합니다. 이 Mac의 키체인에서 `com.github.minjjKang.NoteXX` 계정의 Sparkle 서명 키를 사용합니다. 이 키는 기존 설치본의 신뢰 기준이므로 안전한 위치에 별도로 백업해 두세요. 다른 Mac에서 새 키를 만들면 기존 설치본이 업데이트를 거부합니다.
+버전을 올리고 `./scripts/build-macos.sh --check --package`를 실행합니다. `--package`는 설치용 DMG와 자동 업데이트용 ZIP, XML을 함께 만듭니다. 이 Mac의 키체인에서 `com.github.minjjKang.NoteXX` 계정의 Sparkle 서명 키를 사용합니다. 이 키는 기존 설치본의 신뢰 기준이므로 안전한 위치에 별도로 백업해 두세요. 다른 Mac에서 새 키를 만들면 기존 설치본이 업데이트를 거부합니다.
 
-`dist/NoteXX-<버전>-macos-<아키텍처>.zip`과 `dist/appcast-macos-<아키텍처>.xml`을 GitHub의 같은 `v<버전>` 정식 릴리스에 첨부합니다. 앱은 최신 정식 릴리스에서 해당 프로세서용 서명된 목록을 읽습니다. Windows용 `latest.json`과 MSI도 그대로 유지합니다. 빌드 스크립트는 배포물을 업로드하지 않습니다. 현재 빌드는 로컬용 임시 코드 서명이며 공개 배포용 Apple Developer ID 서명과 공증은 별도로 진행해야 합니다.
+설치용 DMG, `dist/NoteXX-<버전>-macos-<아키텍처>.zip`과 `dist/appcast-macos-<아키텍처>.xml`을 GitHub의 같은 `v<버전>` 정식 릴리스에 첨부합니다. 앱은 최신 정식 릴리스에서 해당 프로세서용 서명된 목록을 읽습니다. Windows용 `latest.json`과 MSI도 그대로 유지합니다. 빌드 스크립트는 배포물을 업로드하지 않습니다. 현재 빌드는 로컬용 임시 코드 서명이며 공개 배포용 Apple Developer ID 서명과 공증은 별도로 진행해야 합니다.
 
 ## Windows에서 사용하기
 
@@ -60,7 +73,7 @@ open /Applications/NoteXX.app
 - `Ctrl+N`으로 새 노트를 만들면 바로 본문을 쓸 수 있습니다. 제목을 비워 두면 첫 번째 비어 있지 않은 줄을 임시 제목으로 표시합니다. 편집기 위 제목란에 이름을 입력하고 Enter를 누르면 파일명이 `제목.md`로 바뀝니다.
 - `Ctrl+Shift+F`로 하위 노트북을 포함한 전체 노트의 제목과 본문을 검색합니다. 노트 제목을 누르거나 `F2`로 이름을 바꿉니다. 노트 목록이나 검색 결과에서 노트를 왼쪽 노트북 이름 위로 끌어 놓으면 해당 노트북으로 이동합니다. 목록을 접거나 창을 좁힌 상태에서는 `Ctrl+Shift+M`으로 이동할 노트북을 선택할 수 있습니다.
 - 파일 가져오기와 끌어 놓기는 외부 원본을 유지하고 사본을 만듭니다. 같은 제목이 있으면 번호를 붙입니다. 노트북 안의 기존 `.md` 파일은 해당 노트로 이동합니다. `Ctrl+Shift+S`는 현재 노트의 사본을 내보냅니다.
-- 입력을 약 0.85초 멈추면 자동 저장합니다. 같은 노트를 계속 편집하면 직전 저장 후 최소 10초가 지나야 다시 자동 저장합니다. 노트 전환과 창 닫기, `Ctrl+S`는 대기 없이 저장합니다. 다른 편집기에서 변경한 파일은 자동으로 덮어쓰지 않습니다. `Ctrl+S`로 확인하거나 사본을 내보낸 뒤 `F5`로 목록과 파일을 다시 읽으세요.
+- 입력을 약 0.85초 멈추면 자동 저장합니다. 같은 노트를 계속 편집하면 직전 저장 후 최소 10초가 지나야 다시 자동 저장합니다. 노트 전환과 창 닫기, `Ctrl+S`는 대기 없이 저장합니다. 다른 편집기에서 변경한 파일은 자동으로 덮어쓰지 않습니다. `Ctrl+S`로 확인하거나 사본을 내보낸 뒤 `Ctrl+R`로 목록과 파일을 다시 읽으세요.
 - 노트 메뉴의 **휴지통으로 이동**은 파일을 `%LOCALAPPDATA%\NoteXX\Trash` 아래로 옮깁니다. **노트북 옆 … → 휴지통 폴더 열기**에서 파일을 골라 Pro로 끌어 놓으면 사본을 복구할 수 있습니다. 노트북은 비어 있고 다른 노트북이 있을 때만 삭제할 수 있습니다.
 
 ### 글꼴과 메뉴
@@ -91,7 +104,7 @@ open /Applications/NoteXX.app
 
 ## MSI 설치와 Win+R 연결
 
-- Windows 11 x64에서 `NoteXX-1.9.0-x64.msi`를 실행하세요. 테스트 인증서 등록은 필요 없습니다. 이 버전은 코드 서명이 없어 Windows에서 알 수 없는 게시자로 표시될 수 있습니다.
+- Windows 11 x64에서 `NoteXX-1.10.0-x64.msi`를 실행하세요. 테스트 인증서 등록은 필요 없습니다. 이 버전은 코드 서명이 없어 Windows에서 알 수 없는 게시자로 표시될 수 있습니다.
 - 기존 MSI 사용자는 작업을 저장하고 알림 영역에서 **완전히 종료**한 뒤 새 MSI를 실행하거나 앱 설정에서 업데이트를 확인하세요.
 - MSIX 테스트판을 설치했다면 문서와 `%LOCALAPPDATA%\NoteXX` 폴더를 백업하고 앱을 완전히 종료한 다음, Windows **설치된 앱**에서 테스트판을 제거하고 MSI를 설치하세요. MSIX와 MSI 간에는 자동 전환이 지원되지 않습니다.
 - MSI 최초 설치 시 지원하는 7개 형식이 연결 프로그램에 등록됩니다. **설정 → 파일 연결**에서 원하는 확장자(`.txt`, `.log`, `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`)만 체크하고 **적용**을 누르세요. **전체 선택**으로 모두 선택하거나 해제할 수 있습니다.
@@ -156,6 +169,6 @@ Rust 개발 환경이 없는 경우 다음 명령으로 이 폴더 안에만 빌
 cargo test --locked -- --include-ignored
 ```
 
-패키징에는 WiX Toolset 3.14.1이 필요합니다. `-Package`를 사용하기 전에 [WiX 바이너리](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm)를 `.tools\wix`에 풉니다. GitHub 정식 릴리스의 태그는 `v1.9.0`, 설치 파일은 `NoteXX-1.9.0-x64.msi` 형식으로 Cargo.toml 버전과 일치해야 합니다. 패키징 시 생성되는 `dist/latest.json`을 MSI, 포터블 ZIP과 함께 정식 릴리스에 첨부하세요. 앱은 [최신 릴리스의 메타데이터](https://github.com/minjjKang/NoteXX/releases/latest/download/latest.json)를 직접 내려받습니다. MSI 파일이 변경되면 게시 전에 메타데이터도 다시 생성해야 합니다.
+패키징에는 WiX Toolset 3.14.1이 필요합니다. `-Package`를 사용하기 전에 [WiX 바이너리](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm)를 `.tools\wix`에 풉니다. GitHub 정식 릴리스의 태그는 `v1.10.0`, 설치 파일은 `NoteXX-1.10.0-x64.msi` 형식으로 Cargo.toml 버전과 일치해야 합니다. 패키징 시 생성되는 `dist/latest.json`을 MSI, 포터블 ZIP과 함께 정식 릴리스에 첨부하세요. 앱은 [최신 릴리스의 메타데이터](https://github.com/minjjKang/NoteXX/releases/latest/download/latest.json)를 직접 내려받습니다. MSI 파일이 변경되면 게시 전에 메타데이터도 다시 생성해야 합니다.
 
 위 선택 테스트 중 탭 이동 검사는 Windows 데스크톱에 테스트 창 세 개를 잠시 표시합니다. 셸 실행 경로 검사는 고유한 임시 App Paths 이름을 사용한 뒤 제거합니다. 실제 `notepad.exe` 연결은 건드리지 않습니다. 라이브러리 고지는 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)에 있습니다.

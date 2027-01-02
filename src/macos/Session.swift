@@ -46,22 +46,19 @@ struct LightTab: Codable {
     }
 }
 
-final class LightSession {
-    let file: URL
-    var timer: Timer?
-    var restoring = false
-    var blockWrites = false
+// Each archive gets its own protected directory and key, so removing or
+// recovering Light tabs cannot remove the user's desktop notes.
+class EncryptedArchive<Record: Codable> {
     let folder: URL
-    let legacyFile: URL
+    let file: URL
     var keyFile: URL { folder.appendingPathComponent("session.key") }
 
-    init(folder root: URL) {
-        folder = root.appendingPathComponent("Recovery", isDirectory: true)
-        file = folder.appendingPathComponent("session.dat")
-        legacyFile = root.appendingPathComponent("session.dat")
+    init(directory: URL) {
+        folder = directory
+        file = directory.appendingPathComponent("session.dat")
     }
 
-    private func checkFolder() throws {
+    fileprivate func checkFolder() throws {
         var info = stat()
         guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
             info.st_uid == geteuid(), info.st_mode & 0o077 == 0
@@ -102,16 +99,37 @@ final class LightSession {
         return SymmetricKey(data: data)
     }
 
-    func read() throws -> [[LightTab]] {
+    func read() throws -> [Record] {
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
         return try Self.decode(file, using: sessionKey(create: false))
     }
 
-    static func decode(_ file: URL, using key: SymmetricKey) throws -> [[LightTab]] {
+    static func decode(_ file: URL, using key: SymmetricKey) throws -> [Record] {
         let data = try Data(contentsOf: file)
         let box = try AES.GCM.SealedBox(combined: data)
         let plain = try AES.GCM.open(box, using: key)
-        return try PropertyListDecoder().decode([[LightTab]].self, from: plain)
+        return try PropertyListDecoder().decode([Record].self, from: plain)
+    }
+
+    func store(_ groups: [Record]) throws {
+        try FileManager.default.createDirectory(
+            at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let data = try PropertyListEncoder().encode(groups)
+        let encrypted = try AES.GCM.seal(data, using: sessionKey(create: true))
+        guard let bytes = encrypted.combined else { throw EditorError(message: "세션을 암호화할 수 없습니다.") }
+        try bytes.write(to: file, options: .atomic)
+    }
+}
+
+final class LightSession: EncryptedArchive<[LightTab]> {
+    var timer: Timer?
+    var restoring = false
+    var blockWrites = false
+    let legacyFile: URL
+
+    init(folder root: URL) {
+        legacyFile = root.appendingPathComponent("session.dat")
+        super.init(directory: root.appendingPathComponent("Recovery", isDirectory: true))
     }
 
     func write(_ editors: [EditorWindow]) throws {
@@ -146,15 +164,6 @@ final class LightSession {
             }
         }
         try store(groups)
-    }
-
-    func store(_ groups: [[LightTab]]) throws {
-        try FileManager.default.createDirectory(
-            at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let data = try PropertyListEncoder().encode(groups)
-        let encrypted = try AES.GCM.seal(data, using: sessionKey(create: true))
-        guard let bytes = encrypted.combined else { throw EditorError(message: "세션을 암호화할 수 없습니다.") }
-        try bytes.write(to: file, options: .atomic)
     }
 }
 

@@ -337,6 +337,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             PostQuitMessage(0);
             0
         }
+        WM_TIMER if wp == crate::sticky::SAVE_TIMER => {
+            KillTimer(hwnd, wp);
+            queue(hwnd, Event::Sticky(crate::sticky::Action::Save));
+            0
+        }
         WM_TIMER if wp == SESSION_TIMER => {
             KillTimer(hwnd, SESSION_TIMER);
             queue(hwnd, Event::SaveSession);

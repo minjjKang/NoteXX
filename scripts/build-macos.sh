@@ -4,12 +4,14 @@ cd "$(dirname "$0")/.."
 check=false
 install=false
 package=false
+dmg=false
 for arg in "$@"; do
     case "$arg" in
         --check) check=true ;;
         --install) install=true ;;
-        --package) package=true ;;
-        *) echo "Usage: $0 [--check] [--install] [--package]" >&2; exit 2 ;;
+        --dmg) dmg=true ;;
+        --package) package=true; dmg=true ;;
+        *) echo "Usage: $0 [--check] [--install] [--dmg] [--package]" >&2; exit 2 ;;
     esac
 done
 if pgrep -x NoteXX >/dev/null; then
@@ -36,7 +38,8 @@ version=$(awk -F '"' '/^version =/ {print $2; exit}' Cargo.toml)
 app=dist/NoteXX.app
 icons=target/NoteXX.iconset
 mkdir -p "$icons"
-sips -s format png -z 1024 1024 assets/notexx.svg --out target/NoteXX.png >/dev/null
+sips -s format png -z 1024 1024 assets/notexx.svg --out target/NoteXX-note.png >/dev/null
+xcrun swift scripts/macos-icon.swift target/NoteXX-note.png target/NoteXX.png
 for n in 16 32 128 256 512; do
     for scale in 1 2; do
         pixels=$((n * scale))
@@ -65,6 +68,9 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose "$app"
 if $check; then
     xcrun swift scripts/verify-dock.swift "$app"
+fi
+if $dmg; then
+    scripts/package-dmg.sh "$app" "dist/NoteXX-$version-macos-$arch.dmg"
 fi
 if $package; then
     account=com.github.minjjKang.NoteXX

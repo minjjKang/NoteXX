@@ -12,6 +12,18 @@
     }
 
     extension App {
+        private func contextMenu(_ table: NSTableView, row: Int) throws -> NSMenu? {
+            let window = try require(table.window)
+            let rect = row < 0 ? NSRect(x: 0, y: -20, width: 10, height: 10) : table.rect(ofRow: row)
+            let point = NSPoint(x: rect.midX, y: rect.midY)
+            let event = try require(
+                NSEvent.mouseEvent(
+                    with: .rightMouseDown, location: table.convert(point, to: nil), modifierFlags: [],
+                    timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+                    clickCount: 1, pressure: 1))
+            return table.menu(for: event)
+        }
+
         private func testNavigation(_ editor: EditorWindow) throws {
             let nav = try require(editor.navigation)
             let window = try require(editor.window)
@@ -77,6 +89,144 @@
             try expect(!window.isVisible && !NSApp.isActive)
         }
 
+        private func testStickies(_ dock: NSMenu) throws {
+            let area = NSRect(x: -800, y: 40, width: 800, height: 600)
+            let offscreen = NSRect(x: 2000, y: 3000, width: 1400, height: 100)
+            try expect(StickyState.fit(offscreen, in: area) == NSRect(x: -800, y: 490, width: 800, height: 150))
+            restoreStickies()
+            try expect(stickies.isEmpty)
+            dock.performActionForItem(at: 4)
+            try expect(stickies.isEmpty && stickyTimer == nil)
+            let pro = try require(openPro())
+            let originalBook = pro.catalogue?.leaf
+            defer { pro.close() }
+            dock.performActionForItem(at: 3)
+            let first = try require(stickies.first)
+            let window = try require(first.window)
+            for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                try expect(window.standardWindowButton(kind)?.isHidden != false)
+            }
+            let buttons = window.titlebarAccessoryViewControllers.flatMap {
+                $0.view.subviews.compactMap { $0 as? NSButton }
+            }
+            try expect(buttons.count == 4 && buttons.allSatisfy { $0.isHidden })
+            let event = try require(NSEvent.enterExitEvent(
+                with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 1, userData: nil))
+            first.mouseEntered(with: event)
+            try expect(buttons.allSatisfy { !$0.isHidden })
+            first.mouseExited(with: event)
+            try expect(buttons.allSatisfy { $0.isHidden })
+            try expect(first.textView.frame.width > 200 && !first.textView.isRichText)
+            stickyTimer?.fire()
+            try expect(!stickyDirty && stickyTimer == nil)
+            first.textView.insertText("외출 전 💡\n창문 닫기", replacementRange: NSRange(location: 0, length: 0))
+            try expect(stickyDirty && stickyTimer != nil)
+            stickyTimer?.fire()
+            try expect(try stickyArchive.read().first?.text == first.textView.string)
+            try expect(pro.catalogue?.leaf == originalBook)
+            let index = try require(pro.catalogue?.books.firstIndex(of: "스티커 메모"))
+            try pro.load("book", ["index": index])
+            try expect(pro.catalogue?.notes == ["외출 전 💡"] && pro.source.string == first.textView.string)
+            let originalPath = pro.path
+            first.togglePin(nil)
+            let pink = NSMenuItem()
+            pink.tag = 1
+            first.changeColor(pink)
+            window.setContentSize(NSSize(width: 285, height: 225))
+            let frame = window.frame
+            try expect(window.level == .floating && stickyDirty && stickyTimer != nil)
+            newSticky(nil)
+            let other = try require(stickies.last)
+            try expect(other !== first && other.textView.string.isEmpty)
+            try expect(!other.windowShouldClose(try require(other.window)))
+            first.mouseEntered(with: event)
+            let hide = try require(buttons.first { $0.toolTip == "메모 숨기기" })
+            hide.performClick(nil)
+            try expect(first.snapshot().hidden && buttons.allSatisfy { $0.isHidden })
+            try expect(!stickyDirty && stickyTimer == nil)
+            try pro.load("reload")
+            try expect(pro.path == originalPath && pro.source.string == first.textView.string)
+            try expect(pro.catalogue?.notes.count == 1)
+            let bytes = try Data(contentsOf: stickyArchive.file)
+            try expect(bytes.range(of: Data("창문 닫기".utf8)) == nil)
+            try expect(!FileManager.default.fileExists(atPath: session.file.path))
+            for note in stickies { note.close() }
+            stickies.removeAll()
+            restoreStickies()
+            let restored = try require(stickies.first)
+            let state = restored.snapshot()
+            try expect(stickies.count == 2 && state.hidden && state.pinned && state.color == 1)
+            try expect(state.frame == frame && state.text == "외출 전 💡\n창문 닫기")
+            let restoredWindow = try require(restored.window)
+            try expect(restoredWindow.level == .floating && !restoredWindow.isVisible)
+            dock.performActionForItem(at: 4)
+            try expect(!restored.snapshot().hidden && stickies.count == 2)
+            let blank = try require(stickies.last)
+            try expect(blank.snapshot().hidden)
+            restored.textView.string = "장보기\n포도"
+            try expect(saveStickies())
+            try expect(pro.catalogue?.notes == ["장보기"] && pro.path == originalPath)
+            try expect(pro.source.string == restored.textView.string)
+            removeSticky(restored)
+            try expect(pro.path == nil && pro.catalogue?.notes.isEmpty == true)
+            try expect(try stickyArchive.read().count == 1)
+            blank.textView.string = " \t\n　"
+            dock.performActionForItem(at: 4)
+            try expect(blank.snapshot().hidden && stickies.count == 1 && stickyTimer == nil)
+            removeSticky(blank)
+            try expect(try stickyArchive.read().isEmpty && stickyTimer == nil)
+
+            // Earlier archives have no Pro link, including notes closed before upgrading.
+            let old = StickyState(text: "닫힌 메모", frame: frame, hidden: true)
+            try stickyArchive.store([old])
+            restoreStickies()
+            try expect(try stickyArchive.read().first?.proStem != nil)
+            try expect(pro.source.string == old.text && pro.catalogue?.notes.count == 1)
+            let migrated = try require(stickies.first)
+            try expect(migrated.snapshot().hidden)
+            pro.source.insertText("추가", replacementRange: NSRange(location: 0, length: 0))
+            let draft = pro.source.string
+            let selection = pro.source.selectedRange()
+            migrated.textView.string = "스티커에서 동시에 수정"
+            try expect(saveStickies())
+            try expect(pro.dirty && pro.source.string == draft && pro.source.selectedRange() == selection)
+            try expect(pro.catalogue?.notes.count == 2 && pro.commitNote())
+            removeSticky(migrated)
+            try expect(pro.catalogue?.notes.count == 1 && pro.source.string == draft)
+            try pro.load("book", ["index": 0])
+        }
+
+        private func testPreferences(light: EditorWindow, pro: EditorWindow, defaults: UserDefaults) throws {
+            let window = try require(settingsWindow.window)
+            try expect(window.title == "NoteXX 설정" && window.tabbingMode == .disallowed)
+            try expect(window.windowController === settingsWindow)
+            let content = try require(window.contentView)
+            content.layoutSubtreeIfNeeded()
+            try expect(content.bounds.width >= 500)
+            try expect(light.source.font?.pointSize == 17 && pro.source.font?.pointSize == 17)
+            preferences.setSeparate(true, usingPro: false)
+            var changes = 0
+            let observer = preferences.objectWillChange.sink { changes += 1 }
+            pro.toggleWrap(nil)
+            observer.cancel()
+            try expect(changes == 1)
+            let menuItem = NSMenuItem(title: "자동 줄 바꿈", action: #selector(EditorWindow.toggleWrap), keyEquivalent: "")
+            try expect(pro.validateMenuItem(menuItem) && menuItem.state == .off)
+            try expect(light.validateMenuItem(menuItem) && menuItem.state == .on)
+            preferences.edit(pro: true) { $0.size = 90 }
+            try expect(light.wrap && !pro.wrap && pro.source.isHorizontallyResizable)
+            try expect(light.source.font?.pointSize == 17 && pro.source.font?.pointSize == 72)
+            preferences.dateFormat = "YYYYMMDD"
+            let restored = Preferences(app: self, defaults: defaults)
+            try expect(restored.separate && restored.dateFormat == "YYYYMMDD")
+            try expect(restored.style(pro: true) == EditorStyle(size: 72, wrap: false))
+            preferences.setSeparate(false, usingPro: true)
+            try expect(!light.wrap && light.source.font?.pointSize == 72)
+            preferences.edit(pro: false) { $0 = EditorStyle() }
+            try expect(light.wrap && pro.wrap && pro.source.font?.pointSize == 15)
+        }
+
         func testWindows() {
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             dataFolder = tmp
@@ -84,6 +234,11 @@
             do {
                 try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
                 defer { try? FileManager.default.removeItem(at: tmp) }
+                let suite = UUID().uuidString
+                let defaults = try require(UserDefaults(suiteName: suite))
+                defer { defaults.removePersistentDomain(forName: suite) }
+                defaults.set(17, forKey: "fontSize")
+                preferences = Preferences(app: self, defaults: defaults)
                 let url = tmp.appendingPathComponent("테스트.md")
                 let input = "# 한글 💡\r\n\r\n- [ ] 확인\n"
                 try Data(input.utf8).write(to: url)
@@ -98,7 +253,8 @@
                 let oldData = Data("legacy test".utf8)
                 try oldData.write(to: session.legacyFile)
                 let dock = try require(applicationDockMenu(NSApp))
-                try expect(dock.items.map(\.title) == ["Light", "Pro"])
+                try expect(dock.items.map(\.title) == ["Light", "Pro", "", "새 스티커 메모", "스티커 메모 모두 보기"])
+                try testStickies(dock)
                 dock.performActionForItem(at: 0)
                 dock.performActionForItem(at: 0)
                 try expect(editors.count == 1 && !NSApp.isActive)
@@ -108,6 +264,13 @@
                 try expect(first.window?.tab.title == "제목 없음")
                 first.source.insertText("가", replacementRange: NSRange(location: 0, length: 0))
                 try expect(first.dirty && first.window?.tab.title == "가")
+                first.source.selectAll(nil)
+                first.source.insertDateTime(nil)
+                try expect(!first.source.string.isEmpty && !first.source.string.contains("가"))
+                let sample = Calendar(identifier: .gregorian).date(from: DateComponents(
+                    year: 2027, month: 1, day: 2, hour: 8, minute: 5, second: 9))!
+                try expect(try first.core.dateText("YYYYMMDD HH:mm:ss", now: sample) == "20270102 08:05:09")
+                first.source.selectAll(nil)
                 first.source.deleteBackward(nil)
                 try expect(first.isBlank && !first.dirty && first.canClose())
                 try expect(first.window?.tab.title == "제목 없음")
@@ -196,6 +359,12 @@
                 try expect(editors.count == 4 && editors.last?.source.string == draft)
                 try expect(!fm.fileExists(atPath: session.legacyFile.path))
                 try expect(try LightSession(folder: tmp).read().flatMap { $0 }.count == 4)
+                let blank = light()
+                switchToPro(from: blank)
+                try expect(editors.count == 5 && !editors.contains { $0 === blank })
+                let restoredDraft = editors[1]
+                switchToPro(from: restoredDraft)
+                try expect(editors.contains { $0 === restoredDraft } && restoredDraft.source.string == draft)
                 dock.performActionForItem(at: 1)
                 try expect(proMenuItems.allSatisfy { !$0.isHidden })
                 dock.performActionForItem(at: 0)
@@ -208,6 +377,7 @@
                 try expect(pro.sourceScroll.frame.width > 200 && pro.sourceScroll.frame.height > 200)
                 pro.source.insertText("# 기록\n- [ ] 확인", replacementRange: NSRange(location: 0, length: 0))
                 try expect(pro.dirty)
+                try testPreferences(light: restoredDraft, pro: pro, defaults: defaults)
                 try testNavigation(pro)
                 RunLoop.main.run(until: Date().addingTimeInterval(1.2))
                 try expect(!pro.dirty)
@@ -219,16 +389,40 @@
                 try expect(pro.path?.hasSuffix("작업 일지.md") == true)
                 let check = (pro.preview.string as NSString).range(of: "☐")
                 try expect(check.location != NSNotFound)
+                let markerColor = try require(
+                    pro.preview.textStorage?.attribute(.foregroundColor, at: check.location, effectiveRange: nil)
+                        as? NSColor)
+                try expect(markerColor.alphaComponent == 0 && pro.preview.linkTextAttributes?.isEmpty == true)
                 let taskLink = try require(
                     pro.preview.textStorage?.attribute(.link, at: check.location, effectiveRange: nil))
                 _ = pro.textView(pro.preview, clickedOnLink: taskLink, at: check.location)
                 try expect(pro.source.string.contains("[x]") && pro.commitNote())
+                pro.render()
+                try expect((pro.preview.string as NSString).character(at: check.location) == 0x2611)
                 let previous = pro.path
                 try pro.load("newBook", ["name": "보관", "child": true])
                 try expect(pro.path == nil)
-                let results: Catalogue = try pro.core.call("search", ["name": "확인"])
-                try expect(results.notes.count == 1)
-                try pro.load("note", ["index": 0])
+                let child = try require(pro.catalogue?.book)
+                let bookMenu = try require(contextMenu(pro.books, row: child))
+                bookMenu.update()
+                try expect(bookMenu.items.filter { !$0.isSeparatorItem }.map(\.tag) == [0, 1, 2, 8, 9, 10, 3])
+                try expect(bookMenu.items.last?.isEnabled == true)
+                try expect(contextMenu(pro.notes, row: -1) == nil)
+                pro.search.stringValue = "확인"
+                pro.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: pro.search))
+                try expect(pro.catalogue?.notes.count == 1)
+                let noteMenu = try require(contextMenu(pro.notes, row: 0))
+                noteMenu.update()
+                try expect(noteMenu.items.map(\.title) == ["노트 제목 변경", "노트 이동…", "사본 내보내기…", "", "휴지통으로 이동…"])
+                try expect(noteMenu.items.filter { !$0.isSeparatorItem }.allSatisfy { $0.target === pro && $0.isEnabled })
+                try expect(noteMenu.items[2].action == #selector(EditorWindow.saveAs))
+                try expect(pro.path == previous && pro.search.stringValue == "확인")
+                let parent = try require(pro.catalogue?.book)
+                _ = try require(contextMenu(pro.books, row: child))
+                try expect(pro.path == nil && pro.search.stringValue.isEmpty)
+                let parentMenu = try require(contextMenu(pro.books, row: parent))
+                parentMenu.update()
+                try expect(parentMenu.items.last?.isEnabled == false)
                 try expect(pro.path == previous && pro.source.string.contains("[x]"))
 
                 try expect(proMenuItems.allSatisfy { !$0.isHidden })

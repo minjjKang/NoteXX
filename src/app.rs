@@ -10,6 +10,7 @@ use crate::{
     markdown::Mark,
     settings::Settings,
     shell::{self, Launch, Resident, UNSAVED},
+    sticky::{Action as StickyAction, Stickies},
     window::{session, Window},
 };
 use std::{
@@ -45,6 +46,7 @@ pub fn run() -> io::Result<()> {
 
 struct App {
     windows: Vec<Window>,
+    stickies: Stickies,
     resident: Resident,
     last: HWND,
     last_light: HWND,
@@ -61,6 +63,7 @@ impl App {
     fn new(resident: Resident, prefs: Settings, session_file: PathBuf) -> Self {
         Self {
             windows: Vec::new(),
+            stickies: Stickies::new(&session_file, resident.hwnd),
             resident,
             last: null_mut(),
             last_light: null_mut(),
@@ -94,6 +97,15 @@ impl App {
         } else {
             app.launch(launch)?;
         }
+        if let Err(error) = app.stickies.restore() {
+            dialog::error(
+                app.last,
+                format!("스티커 메모를 열 수 없어 기존 파일을 그대로 보관합니다.\n{error}"),
+            );
+        }
+        if let Err(error) = app.flush_stickies() {
+            dialog::error(app.last, error);
+        }
         // Only the resident instance registers tasks. Shell policy or an
         // unavailable Explorer must not prevent opening documents.
         if ole_ready {
@@ -109,11 +121,12 @@ impl App {
         while app.running {
             if let Some((hwnd, event)) = event::pop() {
                 if let Err(error) = app.process(hwnd, event) {
-                    let owner = if app.index(hwnd).is_some() {
-                        hwnd
-                    } else {
-                        app.last
-                    };
+                    let owner =
+                        if hwnd != app.resident.hwnd && unsafe { IsWindowVisible(hwnd) } != 0 {
+                            hwnd
+                        } else {
+                            app.last
+                        };
                     dialog::error(owner, error);
                 }
                 continue;
@@ -306,6 +319,9 @@ impl App {
             .iter()
             .position(|w| (w.mode() == Mode::Pro || !self.light_checkpointed) && w.dirty())
     }
+    fn refresh_unsaved(&self) {
+        UNSAVED.set(self.stickies.dirty() || self.unprotected_window().is_some());
+    }
     fn update_dirty(&mut self, source: Mode) {
         if !self.running {
             return;
@@ -326,15 +342,17 @@ impl App {
                 }
             }
         }
-        UNSAVED.set(self.unprotected_window().is_some());
+        self.refresh_unsaved();
     }
     fn checkpoint(&mut self, i: usize) -> io::Result<()> {
         session::checkpoint(&self.session_file, &self.windows[i])?;
         self.light_checkpointed = true;
-        UNSAVED.set(self.unprotected_window().is_some());
+        self.refresh_unsaved();
         Ok(())
     }
     fn prepare_exit(&mut self) -> io::Result<bool> {
+        self.flush_stickies()?;
+        self.refresh_unsaved();
         let light = self.recent_light();
         if !session::prepare_exit(&self.session_file, &mut self.windows, light)? {
             return Ok(false);
@@ -365,7 +383,41 @@ impl App {
         }
     }
 
+    fn flush_stickies(&mut self) -> io::Result<()> {
+        if self.stickies.dirty() {
+            self.sticky_action(self.resident.hwnd, StickyAction::Save)?;
+        }
+        Ok(())
+    }
+
+    fn sticky_action(&mut self, hwnd: HWND, action: StickyAction) -> io::Result<()> {
+        let editing = self.windows.iter().find_map(Window::editing_sticky);
+        let result = self.stickies.handle(hwnd, action, editing);
+        let stems = self.stickies.take_published();
+        if !stems.is_empty() {
+            if let Some(pro) = self.windows.iter_mut().find(|w| w.mode() == Mode::Pro) {
+                if pro.refresh_stickies(&stems).is_err() {
+                    pro.frame.notice("스티커 메모 목록을 새로 고쳐 주세요.");
+                }
+            }
+        }
+        self.refresh_unsaved();
+        result.map_err(|e| {
+            io::Error::other(format!("스티커 메모 작업을 완료할 수 없습니다.\n{e}"))
+        })?;
+        if !self.resident.tray
+            && !self.stickies.visible()
+            && self.windows.iter().all(|w| !w.frame.visible())
+        {
+            self.running = false;
+        }
+        Ok(())
+    }
+
     fn process(&mut self, hwnd: HWND, event: Event) -> io::Result<()> {
+        if let Event::Sticky(action) = event {
+            return self.sticky_action(hwnd, action);
+        }
         if hwnd == self.resident.hwnd {
             match event {
                 Event::Launch(request) => self.launch(request)?,
@@ -411,6 +463,8 @@ impl App {
                     return Ok(());
                 }
                 Event::SessionBlocked => {
+                    self.flush_stickies()?;
+                    self.refresh_unsaved();
                     if let Some(i) = self.unprotected_window() {
                         self.show(i);
                         dialog::message(self.last,"저장하지 않은 문서가 있습니다. 종료하기 전에 변경 사항을 저장해 주세요.",MB_ICONINFORMATION);
@@ -643,6 +697,8 @@ impl App {
             frame.invalidate();
         }
         match cmd {
+            Cmd::NewSticky => self.sticky_action(hwnd, StickyAction::New)?,
+            Cmd::ShowStickies => self.sticky_action(hwnd, StickyAction::Show)?,
             Cmd::Reopen => self.show(i),
             Cmd::NewWindow => self.launch(Launch {
                 window: self.recent_light().is_some(),
@@ -726,6 +782,7 @@ impl App {
             | Cmd::Accent(_)
             | Cmd::Wrap
             | Cmd::HideMarkdown
+            | Cmd::DateFormat
             | Cmd::Background
             | Cmd::FontFamily
             | Cmd::FontStyle
@@ -835,6 +892,7 @@ impl App {
         let installed = std::env::var_os("LOCALAPPDATA")
             .map(|d| PathBuf::from(d).join(r"Programs\NoteXX\NoteXX.exe"));
         let silent = !manual
+            && !self.stickies.visible()
             && installed.is_some()
             && installed == std::env::current_exe().ok()
             && self
@@ -870,9 +928,11 @@ impl App {
                 dialog::error(hwnd, e);
             }
         }
-        if last && self.prefs.background {
-            self.resident.set_tray(true);
-            if self.resident.tray {
+        if last {
+            if self.prefs.background {
+                self.resident.set_tray(true);
+            }
+            if self.resident.tray || self.stickies.visible() {
                 if self.windows[i].panel() {
                     self.windows[i].toggle_panel()?;
                 }
@@ -883,6 +943,7 @@ impl App {
             }
         }
         if last {
+            self.flush_stickies()?;
             self.running = false;
         } else {
             self.windows.remove(i);
@@ -957,6 +1018,13 @@ impl App {
                     }
                 });
             }
+            Cmd::DateFormat => {
+                let Some(pattern) = dialog::date_format(frame.hwnd, self.prefs.date_format())?
+                else {
+                    return Ok(());
+                };
+                self.prefs.set_date_format(&pattern)?;
+            }
             Cmd::Automatic => self.prefs.automatic = !self.prefs.automatic,
             Cmd::Wrap => self.prefs.update_view(target, |v| v.wrap = !view.wrap),
             Cmd::HideMarkdown => self.prefs.hide_markdown = !self.prefs.hide_markdown,
@@ -989,13 +1057,16 @@ impl App {
             return false;
         }
         let hwnd = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
+        let down = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
+        let (ctrl, alt, shift) = (down(VK_CONTROL), down(VK_MENU), down(VK_SHIFT));
         let Some(i) = self.index(hwnd) else {
-            return false;
+            return ctrl
+                && !shift
+                && msg.message != WM_MOUSEWHEEL
+                && self.stickies.accelerator(hwnd, msg.wParam as u16, alt);
         };
         let w = &self.windows[i];
         let f = &w.frame;
-        let down = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
-        let (ctrl, alt, shift) = (down(VK_CONTROL), down(VK_MENU), down(VK_SHIFT));
         let pro = w.mode() == Mode::Pro;
         let send = |cmd: Cmd| {
             // Consume blocked chords too. Rich Edit has built-in formatting
@@ -1017,6 +1088,9 @@ impl App {
             return false;
         }
         let key = msg.wParam as u16;
+        if ctrl && alt && !shift && key == VK_N {
+            return send(Cmd::NewSticky);
+        }
         if pro && msg.hwnd == w.source().0 && f.columns.borrow().count() > 0 {
             match key {
                 VK_ESCAPE => {
@@ -1131,7 +1205,6 @@ impl App {
                     }
                     VK_F2 if msg.hwnd == s.books => return send(Cmd::Library(Lib::RenameBook)),
                     VK_F2 => return send(Cmd::Library(Lib::RenameNote)),
-                    VK_F5 => return send(Cmd::Library(Lib::Refresh)),
                     VK_ESCAPE if s.contains(msg.hwnd) => {
                         return send(Cmd::Library(Lib::ClearFilter))
                     }
@@ -1173,6 +1246,7 @@ impl App {
         }
         if ctrl && !alt {
             let cmd = match key {
+                VK_R if pro && !shift => Cmd::Library(Lib::Refresh),
                 VK_S if shift => Cmd::SaveAs,
                 VK_S => Cmd::Save,
                 VK_L if shift => Cmd::View(View::Styled),
@@ -1221,6 +1295,9 @@ impl App {
             VK_RETURN if field && msg.hwnd == f.replacement => send(Cmd::ReplaceOne),
             VK_RETURN if field => send(Cmd::Find(shift)),
             VK_F3 => send(Cmd::Find(shift)),
+            VK_F5 if !ctrl && !alt && !shift && msg.hwnd == w.source().0 => {
+                send(Cmd::InsertDateTime)
+            }
             VK_TAB if field => {
                 w.field_tab();
                 true

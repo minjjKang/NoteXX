@@ -42,8 +42,8 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
     let encoding = NSPopUpButton()
     let eol = NSPopUpButton()
     var navigation: ProNavigationView?
-    let books = NSTableView()
-    let notes = NSTableView()
+    let books = LibraryTableView()
+    let notes = LibraryTableView()
     let search = NSSearchField()
     let titleField = NSTextField()
     let empty = NSButton(title: "새 노트 만들기", target: nil, action: nil)
@@ -64,7 +64,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
     var autoSave: Timer?
     var renderTimer: Timer?
     var mode = 0
-    var wrap: Bool { !UserDefaults.standard.bool(forKey: "noWrap") }
+    var wrap: Bool { app.preferences.style(pro: pro).wrap }
 
     init(app: App, pro: Bool) {
         self.app = app
@@ -96,6 +96,10 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
 
     func load(_ op: String, _ args: [String: Any] = [:], text: String = "") throws {
         let doc: Document = try core.call(op, args, text: text)
+        apply(doc, op)
+    }
+
+    func apply(_ doc: Document, _ op: String) {
         loading = true
         defer { loading = false }
         autoSave?.invalidate()
@@ -362,7 +366,14 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(noteCommand): return pro && (![5, 6, 7].contains(item.tag) || path != nil)
+        case #selector(noteCommand):
+            guard pro, let catalogue else { return false }
+            switch item.tag {
+            case 3: return catalogue.canRemoveBook
+            case 5, 7: return path != nil
+            case 6: return path != nil && catalogue.books.count > 1
+            default: return true
+            }
         case #selector(copyToPro): return !pro
         case #selector(saveAs), #selector(saveDocument): return !pro || path != nil
         case #selector(mark): return pro && path != nil && !sourceScroll.isHidden

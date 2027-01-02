@@ -997,7 +997,13 @@ mod tests {
             unsafe {
                 MoveWindow(ed.0, 0, 0, 500, 240, 1);
             }
-            for face in ["Consolas", "맑은 고딕"] {
+            // Rich Edit uses the localized family name reported by Windows.
+            let installed = crate::font::installed();
+            let proportional = installed
+                .iter()
+                .find(|name| matches!(name.as_str(), "맑은 고딕" | "Malgun Gothic"))
+                .map_or("Segoe UI", String::as_str);
+            for face in ["Consolas", proportional] {
                 let font = Font {
                     face: crate::font::family(face).unwrap(),
                     ..Font::default()
