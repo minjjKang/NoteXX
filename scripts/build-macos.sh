@@ -38,7 +38,8 @@ version=$(awk -F '"' '/^version =/ {print $2; exit}' Cargo.toml)
 app=dist/NoteXX.app
 icons=target/NoteXX.iconset
 mkdir -p "$icons"
-sips -s format png -z 1024 1024 assets/notexx.svg --out target/NoteXX.png >/dev/null
+sips -s format png -z 1024 1024 assets/notexx.svg --out target/NoteXX-note.png >/dev/null
+xcrun swift scripts/macos-icon.swift target/NoteXX-note.png target/NoteXX.png
 for n in 16 32 128 256 512; do
     for scale in 1 2; do
         pixels=$((n * scale))
