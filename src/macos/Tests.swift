@@ -95,6 +95,8 @@
             try expect(StickyState.fit(offscreen, in: area) == NSRect(x: -800, y: 490, width: 800, height: 150))
             restoreStickies()
             try expect(stickies.isEmpty)
+            dock.performActionForItem(at: 4)
+            try expect(stickies.isEmpty && stickyTimer == nil)
             let pro = try require(openPro())
             let originalBook = pro.catalogue?.leaf
             defer { pro.close() }
@@ -124,6 +126,7 @@
             newSticky(nil)
             let other = try require(stickies.last)
             try expect(other !== first && other.textView.string.isEmpty)
+            try expect(!other.windowShouldClose(try require(other.window)))
             try expect(!first.windowShouldClose(window))
             try expect(!stickyDirty && stickyTimer == nil)
             try pro.load("reload")
@@ -143,6 +146,8 @@
             try expect(restoredWindow.level == .floating && !restoredWindow.isVisible)
             dock.performActionForItem(at: 4)
             try expect(!restored.snapshot().hidden && stickies.count == 2)
+            let blank = try require(stickies.last)
+            try expect(blank.snapshot().hidden)
             restored.textView.string = "장보기\n포도"
             try expect(saveStickies())
             try expect(pro.catalogue?.notes == ["장보기"] && pro.path == originalPath)
@@ -150,7 +155,10 @@
             removeSticky(restored)
             try expect(pro.path == nil && pro.catalogue?.notes.isEmpty == true)
             try expect(try stickyArchive.read().count == 1)
-            removeSticky(try require(stickies.first))
+            blank.textView.string = " \t\n　"
+            dock.performActionForItem(at: 4)
+            try expect(blank.snapshot().hidden && stickies.count == 1 && stickyTimer == nil)
+            removeSticky(blank)
             try expect(try stickyArchive.read().isEmpty && stickyTimer == nil)
 
             // Earlier archives have no Pro link, including notes closed before upgrading.

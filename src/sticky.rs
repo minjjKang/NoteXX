@@ -242,13 +242,21 @@ impl Stickies {
             ));
         }
         match action {
-            Action::Show if !self.notes.is_empty() => {
+            Action::Show => {
+                let mut reopened = false;
                 for note in &mut self.notes {
+                    if !note.has_content()? {
+                        continue;
+                    }
+                    reopened |= note.hidden;
                     note.open(true)?;
                 }
-                return self.changed(editing);
+                if reopened {
+                    self.changed(editing)?;
+                }
+                return Ok(());
             }
-            Action::New | Action::Show => {
+            Action::New => {
                 let mut note = Note::blank(self.notes.len())?;
                 note.open(true)?;
                 self.notes.push(note);
@@ -315,6 +323,13 @@ fn work_area(x: i32, y: i32) -> io::Result<RECT> {
 }
 
 impl Note {
+    fn has_content(&self) -> io::Result<bool> {
+        match &self.view {
+            Some(view) => Ok(!view.edit.text()?.trim().is_empty()),
+            None => Ok(!self.text.trim().is_empty()),
+        }
+    }
+
     fn blank(count: usize) -> io::Result<Self> {
         let area = work_area(0, 0)?;
         let scale = Scale(unsafe { GetDpiForSystem() } as i32);
@@ -612,6 +627,26 @@ mod tests {
             (note.x, note.y, note.width, note.height),
             (-800, 415, 800, 225)
         );
+    }
+
+    #[test]
+    fn show_all_skips_closed_blank_notes_and_never_creates_one() {
+        let data = Scratch::new();
+        let mut board = Stickies::new(&data.0.join("session.dat"), null_mut());
+        board.handle(null_mut(), Action::Show, None).unwrap();
+        assert!(board.notes.is_empty());
+        for text in ["", " \t\r\n　"] {
+            let mut note = Note::blank(0).unwrap();
+            note.hidden = true;
+            note.text = text.into();
+            board.notes.push(note);
+        }
+        board.handle(null_mut(), Action::Show, None).unwrap();
+        assert_eq!(board.notes.len(), 2);
+        assert!(board.notes.iter().all(|note| note.hidden));
+        assert!(!board.visible() && !board.dirty());
+        board.notes[0].text = "  \r할 일 ".into();
+        assert!(board.notes[0].has_content().unwrap());
     }
 
     #[test]

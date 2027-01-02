@@ -232,9 +232,11 @@ extension App {
     }
 
     @objc func showStickies(_ sender: Any?) {
-        guard !stickies.isEmpty else { newSticky(sender); return }
+        if let stickyReadError { showError(stickyReadError); return }
+        let notes = stickies.filter { $0.textView.string.contains { !$0.isWhitespace } }
+        guard !notes.isEmpty else { return }
         if !App.testing { NSApp.activate(ignoringOtherApps: true) }
-        for note in stickies { note.reveal() }
+        for note in notes { note.reveal() }
         scheduleStickies()
     }
 
